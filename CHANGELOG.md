@@ -97,6 +97,8 @@ much less often than the bot around it.
 
 - A plugin could trust its own source, install other plugins or approve packages by
   asking the broker, which did not check who was asking. Only the dashboard can now.
+- The Trusted switch and the Remove and Install buttons did nothing for a plugin
+  source with an apostrophe in its name.
 - A plugin could open the dashboard to everyone by clearing the main server in the
   bot's database. Once logging in is set up, it stays required. `.env` remembers this
   as `DASHBOARD_LOGIN_REQUIRED`.

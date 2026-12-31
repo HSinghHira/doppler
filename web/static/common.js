@@ -8,6 +8,12 @@ function escapeHtml(value) {
     }[c]));
 }
 
+// A value as an argument in an inline handler: onclick="remove(${jsArg(name)})".
+// Quoting it by hand breaks the button when the value has an apostrophe.
+function jsArg(value) {
+    return escapeHtml(JSON.stringify(String(value ?? '')));
+}
+
 // One request to the dashboard's API. Throws an Error with something worth
 // showing, whether the server refused, answered nonsense or was not there.
 async function api(method, url, body) {
