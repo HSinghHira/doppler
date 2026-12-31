@@ -1559,6 +1559,26 @@ async def leave_server(bot: CurrentBot, payload: LeaveServerPayload, record: Rec
     return JSONResponse(answer)
 
 
+class PresencePayload(BaseModel):
+    enabled: bool
+
+
+@bot_router.get("/api/presence")
+async def get_presence(bot: CurrentBot):
+    data = await _call_bot(bot, "GET", "/internal/presence")
+    client_id = await get_discord_client_id() if bot.is_main else bot.id
+    page = f"{DISCORD_DEVELOPER_PORTAL_URL}/{client_id}/bot" if client_id else DISCORD_DEVELOPER_PORTAL_URL
+    return JSONResponse({**data, "portal_url": page})
+
+
+@bot_router.post("/api/presence")
+async def switch_presence(bot: CurrentBot, payload: PresencePayload, record: Record):
+    """Let the bot see members' online status, or not. It restarts for that."""
+    answer = await _call_bot(bot, "POST", "/internal/presence", {"enabled": payload.enabled})
+    record(f"Turned {'on' if payload.enabled else 'off'} members' online status", bot=bot)
+    return JSONResponse(answer)
+
+
 @bot_router.get("/api/plugin-pages")
 @allows(MODERATOR)
 async def list_plugin_pages(bot: CurrentBot, access: CurrentAccess, guild: str = ""):
