@@ -47,6 +47,18 @@ async def ensure_tables(db):
         )
     """)
 
+    # The same for each server besides the main one, whose values are in the
+    # table above. See dopplerbot/servers.py.
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS guild_settings (
+            guild_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL,
+            PRIMARY KEY (guild_id, category, key)
+        )
+    """)
+
     await db.commit()
 
 
@@ -141,5 +153,43 @@ async def set_settings(
                 value = excluded.value
             """,
             (category, key, value),
+        )
+        await db.commit()
+
+
+# ---> SETTINGS OF ONE SERVER
+# For every server besides the main one. Ids are stored as text, like every
+# other id in the settings.
+async def get_guild_settings(guild_id: int, category: str) -> dict[str, str]:
+    async with _db_lock:
+        db = await _connect()
+        async with db.execute(
+            "SELECT key, value FROM guild_settings WHERE guild_id = ? AND category = ?",
+            (str(guild_id), category),
+        ) as cursor:
+            return {key: value for key, value in await cursor.fetchall()}
+
+
+async def get_guild_category(category: str) -> list[tuple[str, str, str]]:
+    """One category across all servers, as (guild_id, key, value)."""
+    async with _db_lock:
+        db = await _connect()
+        async with db.execute(
+            "SELECT guild_id, key, value FROM guild_settings WHERE category = ?", (category,)
+        ) as cursor:
+            return [tuple(row) for row in await cursor.fetchall()]
+
+
+async def set_guild_setting(guild_id: int, key: str, value: str, category: str):
+    async with _db_lock:
+        db = await _connect()
+        await db.execute(
+            """
+            INSERT INTO guild_settings (guild_id, category, key, value)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id, category, key) DO UPDATE SET
+                value = excluded.value
+            """,
+            (str(guild_id), category, key, value),
         )
         await db.commit()

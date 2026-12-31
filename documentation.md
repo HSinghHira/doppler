@@ -4,7 +4,7 @@ Reference for writing a Doppler plugin. This file is the reference itself: a
 running dashboard renders it at `/docs/plugins`, with the API version that
 install actually implements shown in the header.
 
-**Plugin API 2.3**
+**Plugin API 2.4**
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -12,6 +12,7 @@ install actually implements shown in the header.
 - [The Plugin class](#the-plugin-class)
 - [Settings](#settings)
 - [The context](#the-context)
+- [Several servers](#several-servers)
 - [Several bots](#several-bots)
 - [Pages](#pages)
 - [Sidecar services](#sidecar-services)
@@ -107,6 +108,7 @@ without importing its Python.
 | `homepage` | no | |
 | `requirements` | no | pip packages you need. **Shown, not installed** — pulling packages on the operator's behalf is their decision, not the plugin's. |
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
+| `per_server` | no | Whether the plugin can serve several servers, each with its own settings. Defaults to false, which keeps it in the main server — see [Several servers](#several-servers). Since API 2.4. |
 | `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
 | `services` | no | Sidecar containers — see [Sidecar services](#sidecar-services). |
 
@@ -114,7 +116,7 @@ without importing its Python.
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.3. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.4. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
@@ -124,6 +126,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
 | 2.1 | The `category` setting type |
 
@@ -186,6 +189,7 @@ PluginSetting(
     choices=(("a", "Option A"),), # SELECT only
     min=0, max=100, step=1,       # numeric types
     hidden=False,                 # persisted, but not shown in the panel
+    shared=False,                 # one value for all servers; API 2.4
 )
 ```
 
@@ -201,8 +205,8 @@ await self.settings.set("channel_id", 123456789)
 Use `hidden=True` for state that should survive a restart but that nobody
 should edit — a "lockdown is currently active" flag, say.
 
-`channel`, `category` and `role` render as dropdowns filled from the guild the
-bot is locked to, so nobody has to turn on developer mode and copy ids. A value
+`channel`, `category` and `role` render as dropdowns filled from the server
+selected in the dashboard, so nobody has to turn on developer mode and copy ids. A value
 that no longer exists in the guild stays selected and is labelled as missing,
 rather than being quietly replaced. If the bot cannot be reached the field falls
 back to a plain id box.
@@ -219,9 +223,9 @@ back to a plain id box.
 | `bool` | Toggle switch. Coerced to a real `bool` when read. |
 | `select` | Dropdown. Requires `choices=((value, label), ...)`. |
 | `slider` | Range slider. Requires `min` and `max`; `step` defaults to 0.1. |
-| `channel` | A channel of the home guild, picked from a list grouped by category. Read back as an `int`. |
-| `category` | A category of the home guild, picked from a list. Read back as an `int`. |
-| `role` | A role of the home guild, picked from a list. Read back as an `int`. |
+| `channel` | A channel of the server, picked from a list grouped by category. Read back as an `int`. |
+| `category` | A category of the server, picked from a list. Read back as an `int`. |
+| `role` | A role of the server, picked from a list. Read back as an `int`. |
 
 ## The context
 
@@ -296,11 +300,14 @@ two starts. Databases are copied safely while in use, but other files are copied
 as they are at that moment: write a new file and rename it over the old one. Put
 downloads and caches in a temporary folder instead, or they end up in the backup.
 
-### `ctx.has_plugin(plugin_id)`
+### `ctx.has_plugin(plugin_id, guild=None)`
 
 Whether this bot uses another plugin. True from the first time it is turned on
 for this bot until it is uninstalled, so also while it is reloading or switched
 off. Since API 2.3.
+
+With a guild (API 2.4), whether it is used in that server. Apart from the main
+server, that means switched on there.
 
 ```python
 if self.ctx.has_plugin("verifier"):
@@ -311,6 +318,55 @@ if self.ctx.has_plugin("verifier"):
 
 The `commands.Bot` instance, a logger named `plugin.<id>` that writes to the
 dashboard's live log, and your own parsed manifest.
+
+## Several servers
+
+*Since plugin API 2.4.* A bot has one main server, and stays out of all others
+unless the operator allows several. **A plugin that does nothing about this keeps
+working as it always did, in the main server only:** it hears no events from
+other servers, its commands are not registered there, and `bot.guilds` contains
+just the main one.
+
+To work in every server, set `api_version` to `2.4` and `"per_server": true` in
+`plugin.json`, then change these things:
+
+1. **Read settings for the server you are acting in.** `for_guild()` takes a guild
+   or its id, and has the same `get`, `set` and `all`.
+
+   ```python
+   settings = self.settings.for_guild(member.guild)
+   channel_id = await settings.get("channel_id")
+   ```
+
+   A value never set in a server is the default you declared, not the main
+   server's, whose channels and roles do not exist there. That includes `hidden`
+   settings. `for_guild(None)`, and `self.settings` itself, are the main server's.
+2. **Mark what belongs to the whole bot as `shared=True`**: API keys, and every
+   setting a sidecar reads through `env_from_settings`. It has one value and is
+   edited with the main server selected.
+3. **Replace `bot.guilds[0]`.** Use the guild of the event. In background tasks go
+   through `ctx.guilds`, the servers your plugin is on in, each time the task runs.
+4. **Key your data by server.** `ctx.db` and `ctx.data_dir` are the same for all
+   servers of a bot, so tables need a `guild_id` column, and existing rows belong
+   to the main server. The same goes for anything you keep in memory: caches,
+   cooldowns, locks.
+5. **Ask for the server in endpoints.** `ctx.request_guild(request)` is the one
+   selected in the dashboard, or `None` while the bot is not connected to it.
+
+   ```python
+   async def list_items(self, request):
+       guild = self.ctx.request_guild(request)
+       return {"channel": str(await self.settings.for_guild(guild).get("channel_id"))}
+   ```
+
+A plugin is switched on for each server separately and starts out off in a new
+one. Where it is off, the bot holds back its events, its commands and the buttons
+of views added with `ctx.add_view`. Two things it cannot see, so check
+`ctx.active_in(guild)` in them: background tasks, and dynamic items or views you
+attach to a message without registering them. `setup()` still runs once per bot,
+and switching a server on or off does not call it.
+
+Turning the plugin off with the main server selected stops it everywhere.
 
 ## Several bots
 
@@ -376,7 +432,13 @@ nameEl.textContent = bot.global_name || bot.username;
 if (bot.avatar_url) avatarEl.src = bot.avatar_url;
 ```
 
-Both calls reject rather than resolving with an error body, so
+### `doppler.server()`
+
+The server selected in the dashboard, as `id`, `name` and `is_main`. For showing:
+`doppler.call` already passes it to your endpoints. The page is loaded again when
+another server is selected. Since API 2.4.
+
+These calls reject rather than resolving with an error body, so
 wrap them and keep a sensible placeholder for when they fail.
 
 ### Shared styles

@@ -7,7 +7,7 @@
         "nav": "All bots",
         "back": "Back to all bots",
         "title": "Your bots",
-        "description": "Each bot has its own server, plugins, settings and log.",
+        "description": "Each bot has its own servers, plugins, settings and log.",
         "add": "Add a bot",
         "loading": "Loading bots...",
         "add_title": "Add a bot",
@@ -17,13 +17,14 @@
         "token": "Bot token",
         "cancel": "Cancel",
         "done": "Done",
-        "invite_hint": "The first server it joins becomes its home. It leaves any other server it is invited to.",
+        "invite_hint": "The first server it joins becomes its main server. It leaves any other, unless you allow several in its settings.",
         "invite": "Invite to a server"
     },
     "nav": {
         "menu": "Menu",
         "open": "Open the menu",
         "close": "Close the menu",
+        "server": "Server",
         "waiting": "Waiting for the bot to list its plugin pages..."
     },
     "tabs": {
@@ -46,6 +47,17 @@
         "description": "Managing Bot Settings and AI Behavior ",
         "save": "💾 Save the main settings",
         "tab1": "🌐 Main Settings",
+        "tab_servers": "🏠 Servers",
+        "servers": {
+            "title": "Servers",
+            "several": "Allow several servers",
+            "several_hint": "Off: the bot leaves every server but its main one. On: it stays where it is invited, and each server has its own plugin settings.",
+            "loading": "Loading servers...",
+            "invite": "Invite to another server",
+            "next": "In a new server every plugin starts turned off. Choose the server in the menu, then turn on and set up what it needs under Plugins. Some plugins only work in the main server.",
+            "public": "Anyone with the invite link can add the bot. To keep that to yourself, turn off Public Bot on its page in the Discord Developer Portal.",
+            "home_locked": "Cannot be changed while several servers are allowed."
+        },
         "tab4": "🔑 API & System",
         "tab_backup": "💾 Backup",
         "backup": {
@@ -66,7 +78,7 @@
         "main_settings": {
             "title": "Main Settings",
             "sub_title2": "Home Guild ID",
-            "description2": "This bot only operates in one server. Auto-locked to the first server it joins; leave it as-is unless you're deliberately moving the bot to a different server (the bot will leave any other server it's invited to).",
+            "description2": "The bot's main server: the first one it joined. Leave it as-is unless you're deliberately moving the bot to a different server. The bot leaves every other server, unless you allow several under Servers.",
             "save": "💾 Save settings"
         },
         "system": {

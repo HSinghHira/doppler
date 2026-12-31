@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Version of the plugin API this bot implements. A plugin declares the API
 # version it was written against; see is_api_compatible() for the rule.
-CURRENT_API_VERSION = "2.3"
+CURRENT_API_VERSION = "2.4"
 
 # Upstream Doppler gave 2.2 to an economy API that this bot does not have, so the
 # number is skipped here and a plugin asking for it is refused.
@@ -110,6 +110,9 @@ class PluginManifest:
     page: "PagePlugin | None" = None
     # Whether the plugin starts enabled the first time it is discovered.
     default_enabled: bool = True
+    # Whether the plugin can serve several servers, each with its own settings.
+    # One that cannot is only ever run in the bot's main server.
+    per_server: bool = False
     # Filesystem location. Empty for manifests fetched from a remote catalog.
     path: Path | None = None
 
@@ -133,6 +136,7 @@ class PluginManifest:
             "services": [service.to_dict() for service in self.services],
             "page": self.page.to_dict() if self.page else None,
             "default_enabled": self.default_enabled,
+            "per_server": self.per_server,
         }
 
 
@@ -140,6 +144,12 @@ class PluginManifest:
 # relative imports between its own files and so that unloading is a matter of
 # dropping one module prefix from sys.modules.
 PLUGIN_PACKAGE = "doppler_plugins"
+
+
+def plugin_id_of(module_name: str | None) -> str | None:
+    """Which plugin a module belongs to, or None for the bot's own code."""
+    package, _, rest = (module_name or "").partition(".")
+    return rest.partition(".")[0] or None if package == PLUGIN_PACKAGE else None
 
 
 def is_api_compatible(api_version: str) -> bool:
@@ -340,6 +350,7 @@ def parse_manifest(data: dict, path: Path | None = None) -> PluginManifest:
         services=_parse_services(data, plugin_id),
         page=_parse_page(data, plugin_id, path),
         default_enabled=bool(data.get("default_enabled", True)),
+        per_server=data.get("per_server") is True,
         path=path,
     )
 

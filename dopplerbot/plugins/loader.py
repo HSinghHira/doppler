@@ -29,7 +29,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from dopplerbot import instances
+from dopplerbot import instances, servers
 from dopplerbot.database import get_settings_by_category, set_settings
 from dopplerbot.plugins.api import Plugin, PluginContext, ServiceManager, ServiceUnavailable, SettingType
 from dopplerbot.plugins.manifest import (
@@ -137,8 +137,8 @@ _ID_TYPES = (SettingType.CHANNEL, SettingType.CATEGORY, SettingType.ROLE)
 
 
 def _for_the_panel(values: dict, schema) -> dict:
-    id_keys = {s.key for s in schema if s.type in _ID_TYPES}
-    return {k: (str(v) if k in id_keys else v) for k, v in values.items()}
+    """The values of the settings in the schema, as the panel needs them."""
+    return {s.key: str(values[s.key]) if s.type in _ID_TYPES else values[s.key] for s in schema}
 
 
 class StartupTasks:
@@ -291,6 +291,24 @@ class PluginRegistry:
         if plugin_id in self._states:
             return self._states[plugin_id] != NEVER_ENABLED
         return self._enabled_by_default(plugin_id)
+
+    def is_active(self, plugin_id: str, guild_id: int) -> bool:
+        """Whether a plugin may do anything in a server.
+
+        Always in the main one. Elsewhere only if the plugin keeps settings per
+        server and was switched on there: any other would treat both servers as
+        one, and post what happens here to the main server's channels.
+        """
+        if servers.is_home(guild_id):
+            return True
+        entry = self.loaded.get(plugin_id)
+        manifest = entry.manifest if entry else self.manifests.get(plugin_id)
+        return (
+            servers.allows_several()
+            and manifest is not None
+            and manifest.per_server
+            and servers.is_switched_on(plugin_id, guild_id)
+        )
 
     async def adopt_shared_install(self, plugin_id: str) -> None:
         """Follow an install or upgrade made through another bot's dashboard.
@@ -496,13 +514,24 @@ class PluginRegistry:
 
     # ------------------------------------------------------------- dashboard IO
 
-    async def describe(self) -> list[dict]:
-        """Everything the dashboard needs to render the plugins page."""
+    async def describe(self, guild_id: int | None = None) -> list[dict]:
+        """Everything the dashboard needs to render the plugins page.
+
+        With a guild id, as seen from that server: ``active`` is its own switch,
+        and the settings are its own, without the ones all servers share.
+        """
         installed = self._installed_record()
         out = []
         for plugin_id, manifest in self.manifests.items():
             entry = self.loaded.get(plugin_id)
-            schema = entry.context.settings.schema if entry else []
+            settings = entry.context.settings if entry else None
+            schema = settings.schema if settings else []
+            if guild_id is not None:
+                if settings and entry.manifest.per_server:
+                    schema = [s for s in schema if not s.shared]
+                    settings = settings.for_guild(guild_id)
+                else:
+                    settings, schema = None, []
             out.append({
                 **manifest.to_dict(),
                 "services": [service.to_dict() for service in manifest.services],
@@ -512,8 +541,9 @@ class PluginRegistry:
                 "installed_from": installed.get(plugin_id, {}).get("source", "local"),
                 "enabled": await self.is_enabled(plugin_id),
                 "running": entry is not None,
+                "active": guild_id is None or self.is_active(plugin_id, guild_id),
                 "error": self.errors.get(plugin_id),
                 "settings_schema": [s.to_dict() for s in schema if not s.hidden],
-                "values": _for_the_panel(await entry.context.settings.all(), schema) if entry else {},
+                "values": _for_the_panel(await settings.all(), schema) if settings else {},
             })
         return out

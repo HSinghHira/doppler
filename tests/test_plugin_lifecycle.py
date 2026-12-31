@@ -263,9 +263,9 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(has_plugin("missing"))
 
     def test_api_versions(self):
-        accepted = {v: manifest.is_api_compatible(v) for v in ("2.0", "2.1", "2.2", "2.3", "2.4", "1.0")}
+        accepted = {v: manifest.is_api_compatible(v) for v in ("2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "1.0")}
         self.assertEqual(
-            accepted, {"2.0": True, "2.1": True, "2.2": False, "2.3": True, "2.4": False, "1.0": False}
+            accepted, {"2.0": True, "2.1": True, "2.2": False, "2.3": True, "2.4": True, "2.5": False, "1.0": False}
         )
 
 

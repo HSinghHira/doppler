@@ -1,6 +1,7 @@
 import discord
 import asyncio
 import httpx
+import json
 import os
 import logging
 import math
@@ -9,13 +10,15 @@ from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
 from dopplerbot import __version__
+from dopplerbot import servers
 from dopplerbot.instances import MAIN_PORT
 from dopplerbot import logs as bot_logs
-from dopplerbot.database import init_db, get_settings, set_settings, close_db
+from dopplerbot.database import init_db, get_settings, close_db
 from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import trust as plugin_trust
-from dopplerbot.plugins.manifest import CURRENT_API_VERSION
+from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE
+from dopplerbot.plugins.manifest import CURRENT_API_VERSION, plugin_id_of
 
 load_dotenv()
 
@@ -61,6 +64,26 @@ async def resolve_token() -> str:
     return (await get_settings("discord_bot_token", "", category="Main") or "").strip()
 
 
+class DopplerTree(discord.app_commands.CommandTree):
+    """Refuses commands of a plugin that is off in the server they are used in.
+
+    Such a command is not registered there either, but Discord goes on offering
+    it for a moment after the switch.
+    """
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        command = interaction.command
+        if (
+            command is None
+            or interaction.guild_id is None
+            or self.client.is_active_in(command.module, interaction.guild_id)
+        ):
+            return True
+        if interaction.type is discord.InteractionType.application_command:
+            await interaction.response.send_message(OFF_HERE, ephemeral=True)
+        return False
+
+
 class DopplerBot(commands.Bot):
     """Slash commands only.
 
@@ -74,6 +97,38 @@ class DopplerBot(commands.Bot):
     async def process_commands(self, message: discord.Message) -> None:
         return
 
+    @property
+    def servers(self) -> list[discord.Guild]:
+        """Every server the bot is in, the main one first."""
+        return sorted(super().guilds, key=lambda guild: guild.id != servers.home_id())
+
+    @property
+    def guilds(self) -> list[discord.Guild]:
+        """Only the main server.
+
+        Plugins written for a bot with one server take ``bot.guilds[0]`` for it.
+        That has to stay true, also if the bot is removed from its main server
+        while it is still in others. ``servers`` has all of them.
+        """
+        return [guild for guild in self.servers if servers.is_home(guild.id)]
+
+    def is_active_in(self, module_name: str | None, guild_id: int) -> bool:
+        """Whether code from this module may act in a server. The bot's own may."""
+        plugin_id = plugin_id_of(module_name)
+        return plugin_id is None or self.plugins.is_active(plugin_id, guild_id)
+
+    # Every listener is started here, also those a plugin adds to the bot
+    # directly, which makes it the one place where a plugin can be kept from
+    # hearing about servers it is off in. discord.py has no public hook for it;
+    # tests/test_servers.py fails if this one stops being used.
+    def _schedule_event(self, coro, event_name, *args, **kwargs):
+        module_name = getattr(coro, "__module__", None)
+        if plugin_id_of(module_name) is not None:
+            guild_id = servers.guild_id_of(*args)
+            if guild_id is not None and not self.is_active_in(module_name, guild_id):
+                return None
+        return super()._schedule_event(coro, event_name, *args, **kwargs)
+
 
 # Required by the constructor and otherwise inert, since the override above
 # means it is never consulted.
@@ -82,6 +137,7 @@ bot = DopplerBot(
     # discord.py registers a prefix-based !help by default; with prefix
     # processing off it could never run, so it should not be registered.
     help_command=None,
+    tree_cls=DopplerTree,
     intents=intents
 )
 
@@ -102,10 +158,9 @@ async def handle_stats(request):
         "version": __version__,
         "started_at": STARTED_AT.isoformat(),
         "uptime_seconds": uptime_seconds,
-        # Not shown on the dashboard -- the bot locks itself to one guild, so the
-        # number says nothing there -- but first-run setup waits on it to know
-        # whether the bot has been invited anywhere yet.
-        "guild_count": len(bot.guilds),
+        # First-run setup waits on this to know whether the bot has been invited
+        # anywhere yet.
+        "guild_count": len(bot.servers),
         "guild_name": bot.guilds[0].name if bot.guilds else None,
         "plugins_running": len(bot.plugins.loaded),
         "plugins_total": len(bot.plugins.manifests),
@@ -119,10 +174,72 @@ async def handle_stats(request):
 
 # ---------------------------------------------------------------------
 
+# THE SERVER A DASHBOARD REQUEST IS ABOUT
+def requested_guild(raw) -> int | None:
+    """None for the main server, whose settings are the plugin's ordinary ones."""
+    if not raw:
+        return None
+    guild = bot.get_guild(int(raw)) if str(raw).isdecimal() else None
+    if guild is None or not servers.may_stay(guild.id):
+        raise web.HTTPNotFound(
+            text=json.dumps({"status": "error", "message": "The bot is not in that server."}),
+            content_type="application/json",
+        )
+    return None if servers.is_home(guild.id) else guild.id
+
+
+# SERVERS PAGE
+async def handle_servers(request):
+    return web.json_response({
+        "status": "ok",
+        "several": servers.allows_several(),
+        "servers": [
+            {
+                "id": str(guild.id),
+                "name": guild.name,
+                "icon_url": guild.icon.replace(size=64, static_format="png").url if guild.icon else None,
+                "members": guild.member_count,
+                "is_home": servers.is_home(guild.id),
+                "plugins_on": sum(bot.plugins.is_active(p, guild.id) for p in bot.plugins.loaded),
+            }
+            for guild in bot.servers
+            if servers.may_stay(guild.id)
+        ],
+    })
+
+
+async def handle_allow_several(request):
+    allowed = bool((await request.json()).get("enabled"))
+    if allowed and not bot.guilds:
+        # The first server the bot is in becomes the main one, so that has to be
+        # settled before a second one can be told from it.
+        return web.json_response(
+            {"status": "error", "message": "The bot has to be in its main server first."}, status=409
+        )
+    await servers.allow_several(allowed)
+    await enforce_servers()
+    return web.json_response({"status": "ok"})
+
+
+async def handle_leave_server(request):
+    guild_id = requested_guild((await request.json()).get("guild"))
+    if guild_id is None:
+        return web.json_response(
+            {"status": "error", "message": "The bot cannot leave its main server."}, status=400
+        )
+    try:
+        await bot.get_guild(guild_id).leave()
+    except discord.HTTPException as e:
+        return web.json_response({"status": "error", "message": f"Discord refused: {e}"}, status=502)
+    return web.json_response({"status": "ok"})
+
+# ---------------------------------------------------------------------
+
 # DASHBOARD LOGIN AUTHORIZATION
 # Called by the web dashboard after a Discord OAuth login, to decide whether
 # the authenticated account may enter the panel: the home guild's owner, or
-# anyone with Administrator permission there.
+# anyone with Administrator permission there. Never any other server's: they
+# would get to manage every server the bot is in.
 async def handle_check_admin(request):
     data = await request.json()
 
@@ -149,7 +266,8 @@ async def handle_check_admin(request):
 # The dashboard's plugin page is the only way plugins are turned on, off or
 # reloaded; reloading swaps a plugin's code in place, without restarting the bot.
 async def handle_list_plugins(request):
-    return web.json_response({"plugins": await bot.plugins.describe()})
+    guild_id = requested_guild(request.query.get("guild"))
+    return web.json_response({"plugins": await bot.plugins.describe(guild_id)})
 
 
 async def handle_rescan_plugins(request):
@@ -165,6 +283,16 @@ async def handle_toggle_plugin(request):
 
     if plugin_id not in bot.plugins.manifests:
         return web.json_response({"status": "error", "message": "Unknown plugin"}, status=404)
+
+    guild_id = requested_guild(data.get("guild"))
+    if guild_id is not None:
+        if enabled and not bot.plugins.manifests[plugin_id].per_server:
+            return web.json_response(
+                {"status": "error", "message": "This plugin only works in the main server."}, status=400
+            )
+        await servers.switch(plugin_id, guild_id, enabled)
+        schedule_sync()
+        return web.json_response({"status": "ok"})
 
     ok = await bot.plugins.set_enabled(plugin_id, enabled)
     schedule_sync()
@@ -207,9 +335,13 @@ async def handle_plugin_settings(request):
             {"status": "error", "message": "Plugin is not running"}, status=400
         )
 
+    guild_id = requested_guild(data.get("guild"))
     try:
+        settings = entry.context.settings
+        if guild_id is not None:
+            settings = settings.for_guild(guild_id)
         for key, value in values.items():
-            await entry.context.settings.set(key, value)
+            await settings.set(key, value)
     except Exception as e:
         return web.json_response({"status": "error", "message": str(e)}, status=400)
 
@@ -326,6 +458,7 @@ async def handle_uninstall_plugin(request):
 # the page is the plugin's own code running in the operator's browser, and the
 # sandbox is a second line of defence rather than the only one.
 async def handle_list_plugin_pages(request):
+    guild_id = requested_guild(request.query.get("guild"))
     pages = []
     for plugin_id, entry in bot.plugins.loaded.items():
         page = entry.manifest.page
@@ -338,6 +471,8 @@ async def handle_list_plugin_pages(request):
                 # The dashboard's menu groups pages by who wrote them.
                 "author": entry.manifest.author,
                 "ui": page.ui,
+                "per_server": entry.manifest.per_server,
+                "active": guild_id is None or bot.plugins.is_active(plugin_id, guild_id),
             })
     return web.json_response({"status": "ok", "pages": pages})
 
@@ -378,6 +513,14 @@ async def handle_plugin_endpoint(request):
             status=404,
         )
 
+    guild_id = requested_guild(request.headers.get(GUILD_HEADER))
+    if guild_id is not None and not bot.plugins.is_active(plugin_id, guild_id):
+        # Without this a plugin that knows one set of settings would show, and
+        # save, the main server's under another server's name.
+        return web.json_response(
+            {"status": "error", "message": "This plugin is not on in the selected server."}, status=409
+        )
+
     try:
         result = await handler(request)
     except Exception as e:
@@ -400,6 +543,9 @@ async def handle_list_plugin_endpoints(request):
 async def start_internal_api():
     app = web.Application()
     app.router.add_get("/internal/stats", handle_stats)
+    app.router.add_get("/internal/servers", handle_servers)
+    app.router.add_post("/internal/servers/several", handle_allow_several)
+    app.router.add_post("/internal/servers/leave", handle_leave_server)
     app.router.add_post("/internal/check-admin", handle_check_admin)
     app.router.add_get("/internal/plugins", handle_list_plugins)
     app.router.add_post("/internal/plugins/rescan", handle_rescan_plugins)
@@ -436,30 +582,22 @@ async def start_internal_api():
 
 # ---------------------------------------------------------------------
 
-# HOME GUILD LOCK
-# This bot is designed for single-guild use (settings, ServerProtect, etc. are
-# all global, not per-guild). The first guild it's ever in becomes "home" and
-# is persisted; any other guild — whether already joined or invited later — is
-# left immediately to avoid two servers silently sharing one bot's config.
-async def enforce_home_guild():
-    raw_home_id = await get_settings("home_guild_id", "")
+# WHICH SERVERS THE BOT STAYS IN
+# The first guild it is ever in becomes its main server and is persisted. Unless
+# the operator allowed several, any other guild -- already joined or invited
+# later -- is left immediately, so nobody can put the bot somewhere by surprise.
+async def enforce_servers():
+    await servers.load()
 
-    if not raw_home_id:
-        if not bot.guilds:
+    if servers.home_is_undecided():
+        if not bot.servers:
             return
-        home_guild = bot.guilds[0]
-        await set_settings("home_guild_id", str(home_guild.id), "Main")
+        home_guild = bot.servers[0]
+        await servers.set_home(home_guild.id)
         logging.info(f"Home guild locked to: {home_guild.name} ({home_guild.id})")
-        home_guild_id = home_guild.id
-    else:
-        try:
-            home_guild_id = int(raw_home_id)
-        except ValueError:
-            logging.error(f"Invalid home_guild_id setting: {raw_home_id!r}")
-            return
 
-    for guild in list(bot.guilds):
-        if guild.id != home_guild_id:
+    for guild in bot.servers:
+        if not servers.may_stay(guild.id):
             logging.warning(f"Leaving non-home guild: {guild.name} ({guild.id})")
             try:
                 await guild.leave()
@@ -475,7 +613,10 @@ async def enforce_home_guild():
 @bot.tree.command(name="bot-info", description="Show the bot, plugin API and installed plugin versions.")
 @discord.app_commands.default_permissions(manage_guild=True)
 async def bot_info(interaction: discord.Interaction):
-    running = sorted(bot.plugins.loaded.items())
+    running = sorted(
+        (plugin_id, entry) for plugin_id, entry in bot.plugins.loaded.items()
+        if interaction.guild_id is None or bot.plugins.is_active(plugin_id, interaction.guild_id)
+    )
 
     embed = discord.Embed(
         title="Doppler",
@@ -507,7 +648,7 @@ async def bot_info(interaction: discord.Interaction):
 
     total = len(bot.plugins.manifests)
     if total > len(running):
-        embed.set_footer(text=f"{total - len(running)} installed but not running")
+        embed.set_footer(text=f"{total - len(running)} installed but not running here")
 
     if bot.user and bot.user.display_avatar:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
@@ -522,15 +663,8 @@ async def bot_info(interaction: discord.Interaction):
 # with developer mode on, and accepts a typo without complaint. The bot already
 # knows the guild, so it answers with the actual list.
 async def handle_guild_options(request):
-    guild = None
-    raw_home_id = await get_settings("home_guild_id", "")
-    if raw_home_id:
-        try:
-            guild = bot.get_guild(int(raw_home_id))
-        except ValueError:
-            guild = None
-    if guild is None and bot.guilds:
-        guild = bot.guilds[0]
+    guild_id = requested_guild(request.query.get("guild"))
+    guild = bot.get_guild(guild_id) if guild_id else next(iter(bot.guilds), None)
 
     if guild is None:
         return web.json_response(
@@ -575,20 +709,32 @@ async def handle_guild_options(request):
 # Also called after a plugin is enabled or reloaded, so its commands appear or
 # disappear without waiting for a restart.
 async def sync_commands() -> int:
-    if not bot.guilds:
+    guilds = [g for g in bot.servers if servers.may_stay(g.id)]
+    if not guilds:
         logging.warning("Bot is not in any guild, slash commands not synced.")
         return 0
 
-    guild = bot.guilds[0]
-    # copy_global_to() merges the global commands into whatever the guild copy
-    # already holds, so a command whose plugin has been unloaded would stay
-    # there and be re-uploaded on every sync. Clearing first makes the guild
-    # copy an exact mirror of what is currently loaded.
-    bot.tree.clear_commands(guild=guild)
-    bot.tree.copy_global_to(guild=guild)
-    synced = await bot.tree.sync(guild=guild)
-    logging.info(f"Synced {len(synced)} slash command(s) to guild: {guild.name} ({guild.id})")
-    return len(synced)
+    total = 0
+    for guild in guilds:
+        # copy_global_to() merges the global commands into whatever the guild copy
+        # already holds, so a command whose plugin has been unloaded would stay
+        # there and be re-uploaded on every sync. Clearing first makes the guild
+        # copy an exact mirror of what is currently loaded.
+        bot.tree.clear_commands(guild=guild)
+        bot.tree.copy_global_to(guild=guild)
+        for command in bot.tree.get_commands(guild=guild):
+            if not bot.is_active_in(command.module, guild.id):
+                kind = getattr(command, "type", discord.AppCommandType.chat_input)
+                bot.tree.remove_command(command.name, guild=guild, type=kind)
+        try:
+            synced = await bot.tree.sync(guild=guild)
+        except discord.HTTPException as e:
+            # One server that refuses must not keep the others from getting theirs.
+            logging.error(f"Slash command sync failed for guild {guild.name} ({guild.id}): {e}")
+            continue
+        logging.info(f"Synced {len(synced)} slash command(s) to guild: {guild.name} ({guild.id})")
+        total += len(synced)
+    return total
 
 # ---------------------------------------------------------------------
 
@@ -633,29 +779,17 @@ def schedule_sync() -> None:
 async def on_ready():
     logging.info(f"Logged in as {bot.user}")
 
-    await enforce_home_guild()
+    await enforce_servers()
     await sync_commands()
 
 # ---------------------------------------------------------------------
 
-# Refuse invites to any server other than the locked home guild.
+# An invite is refused by leaving again, unless several servers are allowed.
 @bot.event
 async def on_guild_join(guild: discord.Guild):
-    raw_home_id = await get_settings("home_guild_id", "")
-    if not raw_home_id:
-        return  # not locked yet — on_ready will adopt whichever guild ends up first
-
-    try:
-        home_guild_id = int(raw_home_id)
-    except ValueError:
-        return
-
-    if guild.id != home_guild_id:
-        logging.warning(f"Refusing invite: leaving non-home guild {guild.name} ({guild.id})")
-        try:
-            await guild.leave()
-        except discord.HTTPException as e:
-            logging.error(f"Failed to leave guild {guild.id}: {e}")
+    await enforce_servers()
+    if servers.may_stay(guild.id):
+        schedule_sync()
 
 # ---------------------------------------------------------------------
 
@@ -665,6 +799,7 @@ async def main():
         logging.info(f"Doppler {__version__} starting up.")
         logging.info("Initializing SQLite database...")
         await init_db()
+        await servers.load()
         logging.info("Database initialized successfully.")
 
         await start_internal_api()
