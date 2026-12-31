@@ -22,6 +22,10 @@ much less often than the bot around it.
   forms and click feedback with `"ui": true`. Existing pages are unchanged.
 - The dashboard works on phones: the menu slides out, plugin pages use the full
   screen, and forms, lists and dialogs fit and are easy to tap.
+- Backup and restore, under Settings → Backup: one encrypted file with a bot's
+  settings and everything its plugins store. A restore shows what is in the file
+  before anything changes, and can be undone. Tokens and keys that belong to the
+  install are never in the file. Needs `make update`, for a new dependency.
 
 ### Changed
 

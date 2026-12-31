@@ -257,6 +257,9 @@
                     <button type="button" onclick="switchSettingsCategory('System')" id="cat-btn-System" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab4 }}
                     </button>
+                    <button type="button" onclick="switchSettingsCategory('Backup')" id="cat-btn-Backup" class="seg-btn" aria-pressed="false">
+                        {{ t.settings.tab_backup }}
+                    </button>
                 </div>
             </div>
 
@@ -304,6 +307,73 @@
 
                 <div id="providersForm" class="space-y-6">
                     <p class="text-xs text-gray-400">{{ t.plugins.loading }}</p>
+                </div>
+            </div>
+
+            <!-- Category: BACKUP -->
+            <div id="form-settings-Backup" class="settings-form hidden space-y-6">
+
+                <div id="backupResult" class="hidden p-3.5 rounded-lg border text-xs leading-relaxed" role="status"></div>
+
+                <form onsubmit="createBackup(event)"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <div class="border-b border-[#3f4147] pb-3">
+                        <h3 class="font-bold text-gray-200 uppercase text-xs tracking-wider">{{ t.settings.backup.create_title }}</h3>
+                        <p class="text-xs text-gray-400 mt-1">{{ t.settings.backup.create_description }}</p>
+                    </div>
+                    <div>
+                        <label for="backupPassword" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.backup.password }}</label>
+                        <div class="flex gap-2">
+                            <input type="password" id="backupPassword" required minlength="8" autocomplete="new-password"
+                                class="flex-1 min-w-0 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-sm focus:outline-none focus:border-indigo-500 transition">
+                            <button type="button" data-reveal="backupPassword" aria-label="Show or hide the password"
+                                class="shrink-0 w-16 rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-xs font-semibold text-gray-300 transition">Show</button>
+                        </div>
+                        <p class="text-[11px] text-gray-400 mt-1">{{ t.settings.backup.password_hint }}</p>
+                    </div>
+                    <button type="submit"
+                        class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm">
+                        {{ t.settings.backup.create }}
+                    </button>
+                    <p class="text-[11px] text-gray-400">{{ t.settings.backup.not_included }}</p>
+                </form>
+
+                <form onsubmit="restoreBackup(event)"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <div class="border-b border-[#3f4147] pb-3">
+                        <h3 class="font-bold text-gray-200 uppercase text-xs tracking-wider">{{ t.settings.backup.restore_title }}</h3>
+                        <p class="text-xs text-gray-400 mt-1">{{ t.settings.backup.restore_description }}</p>
+                    </div>
+                    <div>
+                        <label for="restoreFile" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.backup.file }}</label>
+                        <input type="file" id="restoreFile" name="file" required
+                            class="block w-full text-xs text-gray-300 file:mr-3 file:rounded file:border-0 file:bg-[#35373c] file:px-4 file:py-2 file:text-xs file:font-semibold file:text-gray-200">
+                    </div>
+                    <div>
+                        <label for="restorePassword" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.backup.restore_password }}</label>
+                        <div class="flex gap-2">
+                            <input type="password" id="restorePassword" name="password" required autocomplete="off"
+                                class="flex-1 min-w-0 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-sm focus:outline-none focus:border-indigo-500 transition">
+                            <button type="button" data-reveal="restorePassword" aria-label="Show or hide the password"
+                                class="shrink-0 w-16 rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-xs font-semibold text-gray-300 transition">Show</button>
+                        </div>
+                    </div>
+                    <button type="submit" data-run="restore" data-act="restore"
+                        class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm">
+                        {{ t.settings.backup.restore }}
+                    </button>
+                </form>
+
+                <div id="undoRestore"
+                    class="hidden bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                        <h3 class="font-bold text-gray-200 uppercase text-xs tracking-wider">{{ t.settings.backup.undo_title }}</h3>
+                        <p id="undoRestoreText" class="text-xs text-gray-400 mt-1"></p>
+                    </div>
+                    <button type="button" onclick="undoRestore(this)" data-run="restore" data-act="undo"
+                        class="shrink-0 bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs">
+                        {{ t.settings.backup.undo }}
+                    </button>
                 </div>
             </div>
 

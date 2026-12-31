@@ -235,6 +235,126 @@ function switchSettingsCategory(catName) {
     pressOnly('#tab-settings .seg-btn', `cat-btn-${catName}`);
 
     if (catName === 'AI') loadProviders();
+    if (catName === 'Backup') loadBackupStatus();
+}
+
+// ---------------------------------------------------------------------
+// BACKUP AND RESTORE
+
+const formatDate = seconds => new Date(seconds * 1000)
+    .toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+function createBackup(event) {
+    event.preventDefault();
+    const form = event.target;
+
+    DopplerUI.run(form.querySelector('[type="submit"]'), async () => {
+        let res;
+        try {
+            res = await fetch(BOT_BASE + '/api/backup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ password: $('backupPassword').value }),
+            });
+        } catch (e) {
+            throw new Error('Could not reach the dashboard server.');
+        }
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(typeof data.detail === 'string' ? data.detail : `The server answered with HTTP ${res.status}.`);
+        }
+
+        const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(await res.blob());
+        link.download = name ? name[1] : 'bot.doppler-backup';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        form.reset();
+    }, { busy: 'Making the backup...', done: 'Backup made. Keep its password somewhere safe.' });
+}
+
+function restoreBackup(event) {
+    event.preventDefault();
+    const form = event.target;
+
+    DopplerUI.run(form.querySelector('[type="submit"]'), async () => {
+        const found = await api('POST', BOT_BASE + '/api/backup/check', new FormData(form));
+
+        const missing = found.missing_plugins.length
+            ? ` These plugins were on but are not installed here: ${found.missing_plugins.join(', ')}. Install them afterwards and they find their data again.`
+            : '';
+        if (!await DopplerUI.confirm({
+            title: `Restore the backup of ${found.bot_name}?`,
+            text: `Made on ${formatDate(found.created_at)}, with ${found.plugins.length} plugin(s) on.${missing} ` +
+                'It replaces all of this bot\'s settings and plugin data, and the bot restarts. You can undo it afterwards.',
+            action: 'Restore',
+            danger: true,
+        })) {
+            await api('POST', BOT_BASE + '/api/backup/discard');
+            return;
+        }
+
+        await api('POST', BOT_BASE + '/api/backup/restore');
+        form.reset();
+        await finishRestore('Backup restored. The bot is starting again.');
+    }, { busy: 'Working...' });
+}
+
+async function undoRestore(button) {
+    if (!await DopplerUI.confirm({
+        title: 'Undo the last restore?',
+        text: 'This brings back the settings and plugin data from just before it. Anything that changed since the restore is swapped out, and the bot restarts.',
+        action: 'Undo restore',
+        danger: true,
+    })) return;
+
+    DopplerUI.run(button, async () => {
+        await api('POST', BOT_BASE + '/api/backup/undo');
+        await finishRestore('The restore was undone. The bot is starting again.');
+    }, { busy: 'Undoing...' });
+}
+
+// The bot container does the restoring, usually within a few seconds.
+async function finishRestore(message) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const status = await loadBackupStatus();
+        if (status.pending) continue;
+        if (status.result && !status.result.ok) {
+            throw new Error('The backup could not be restored. The bot still has the data it had.');
+        }
+        DopplerUI.toast(message, 'success');
+        // The forms on this page were filled in before the restore.
+        setTimeout(() => window.location.reload(), 2500);
+        return;
+    }
+    throw new Error('The bot container has not picked this up yet. Check that it is running; the restore starts as soon as it is.');
+}
+
+async function loadBackupStatus() {
+    let status;
+    try {
+        status = await api('GET', BOT_BASE + '/api/backup/status');
+    } catch (e) {
+        // The next look at it may work; a restore keeps asking.
+        return { pending: true };
+    }
+
+    const box = $('backupResult');
+    const { pending, result, undo } = status;
+    const failed = result && !result.ok;
+    box.classList.toggle('hidden', !pending && !failed);
+    box.className = box.className.replace(/ (bg|border|text)-(red|indigo)-\S+/g, '') + (failed && !pending
+        ? ' bg-red-500/10 border-red-500/30 text-red-300'
+        : ' bg-indigo-500/10 border-indigo-500/30 text-indigo-200');
+    if (pending) box.textContent = 'A restore is waiting for the bot container.';
+    else if (failed) box.textContent = `The restore on ${formatDate(result.at)} failed, and the bot kept the data it had. ${result.error}`;
+
+    $('undoRestore').classList.toggle('hidden', !undo || pending);
+    if (undo) $('undoRestoreText').textContent =
+        `Brings back this bot's settings and plugin data as they were on ${formatDate(undo.created_at)}.`;
+    return status;
 }
 
 // ---------------------------------------------------------------------
