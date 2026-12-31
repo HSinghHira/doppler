@@ -831,6 +831,8 @@ actually exists.
 - No access to Docker: the bot container has no socket.
 - `config/`, `plugins/` and `packages/` are read-only, so a plugin cannot mark its own source
   trusted or rewrite another plugin's files.
+- The broker adds and trusts sources, installs plugins and approves packages only
+  for the dashboard, not for anything in the bot container.
 - Sidecars are refused to plugins from untrusted sources.
 - The AI provider's key is held outside this process; you get generated text,
   never the credential.
@@ -847,6 +849,8 @@ actually exists.
 - The Discord bot token is readable, because discord.py holds it to keep the
   gateway open.
 - Arbitrary code, files and network access, as the bot's own user.
+- The bot tells the dashboard who administers the main server. A plugin could change
+  that answer, so that its author can log in with their own Discord account as an owner.
 
 So installing a plugin means trusting its author, the same way installing a
 package does. The trust flag decides whether a plugin may additionally run

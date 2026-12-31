@@ -43,6 +43,9 @@ services:
       - "8000:8000"
     volumes:
       - .:/app
+      # Proves to the broker that a request is from the dashboard. Never give
+      # this to the bot: a plugin could then trust its own source.
+      - broker-access:/access:ro
     tmpfs:
       # Covers secrets/ with an empty directory. The dashboard reads files that
       # plugins can write, so it must not have the AI keys to give away.
@@ -80,5 +83,9 @@ services:
       - ./packages:/packages
       # Provider API keys. No other container can see them.
       - ./secrets:/secrets
+      - broker-access:/access
     expose:
       - "8002"
+
+volumes:
+  broker-access:

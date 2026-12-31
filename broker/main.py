@@ -27,7 +27,7 @@ from pathlib import Path
 import docker
 from aiohttp import web
 
-from broker import packages, secret_store, sources
+from broker import access, packages, secret_store, sources
 from broker.providers import ai as ai_providers
 from dopplerbot.plugins.manifest import PluginManifestError, load_manifest, sidecar_name
 
@@ -613,8 +613,8 @@ async def handle_ai_models(request):
     })
 
 
-def make_app():
-    app = web.Application()
+def make_app(token: str):
+    app = web.Application(middlewares=[access.only_dashboard(token)])
     app.router.add_get("/health", handle_health)
     app.router.add_get("/services", handle_list)
     app.router.add_post("/services/start", handle_start)
@@ -639,4 +639,4 @@ def make_app():
 if __name__ == "__main__":
     secret_store.import_from_env()
     log.info("Service broker starting on port 8002 (network=%s)", own_network())
-    web.run_app(make_app(), host="0.0.0.0", port=8002, access_log=None)
+    web.run_app(make_app(access.create_token()), host="0.0.0.0", port=8002, access_log=None)
