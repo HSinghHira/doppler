@@ -13,7 +13,11 @@ much less often than the bot around it.
   server, plugin settings, sidecar containers and log. A bot's dashboard is at
   `/bots/<id>`; an existing install keeps its data and becomes the main bot.
   Upgrading needs `make update`, since the bot and broker images both change.
-
+- Plugin API 2.3: `ctx.has_plugin()` tells a plugin whether its own bot uses
+  another plugin. The installed files are shared by every bot, so looking in
+  `bot.plugins.manifests` also finds what was installed for a different one.
+  Plugins targeting 2.0 and 2.1 keep loading unchanged. 2.2 is skipped, because
+  upstream uses it for an API this bot does not have.
 - Plugin API 2.3: a plugin page can ask for the dashboard's own buttons, tables,
   forms and click feedback with `"ui": true`. Existing pages are unchanged.
 - The dashboard works on phones: the menu slides out, plugin pages use the full
@@ -29,6 +33,18 @@ much less often than the bot around it.
 - Secret fields are revealed by a Show button rather than by hovering.
 - The bot container runs a supervisor that keeps one process per bot, and starts
   the first one as soon as setup has saved a token.
+- `YOUTUBE_OAUTH_REFRESH_TOKEN` from `.env` only reaches the main bot. It was
+  copied into every bot's music settings, and came back after being cleared.
+
+### Fixed
+
+- A plugin that crashed while starting left its commands, listeners, buttons,
+  endpoints, background tasks and containers behind, which could also make the
+  next attempt fail. All of it is removed now. Its settings and data are kept.
+- Turning a plugin on twice in quick succession started it twice at once, and the
+  second start failed on the first one's commands.
+- Installing a plugin that another bot had already installed left it switched off
+  on the bot it was being installed for.
 
 ## 0.5.0 — 2026-09-11
 

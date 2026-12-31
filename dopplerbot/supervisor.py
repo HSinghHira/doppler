@@ -72,6 +72,9 @@ class BotProcess:
             # The environment carries the main bot's token. Set empty rather
             # than unset, so that reading .env does not put it back.
             env["DISCORD_BOT_TOKEN"] = ""
+            # Likewise a YouTube account: it would be copied into this bot's
+            # music settings, and put back whenever someone cleared it there.
+            env["YOUTUBE_OAUTH_REFRESH_TOKEN"] = ""
         return env
 
     async def _wait(self, awaitable, timeout: float | None = None) -> bool:
