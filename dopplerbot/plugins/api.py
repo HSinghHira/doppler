@@ -530,6 +530,26 @@ class PluginContext:
         self._endpoints.append((method.upper(), path))
         return url
 
+    def add_public_endpoint(self, path: str, handler) -> None:
+        """Let the plugin's public page read something, without a login.
+
+        Only GET, and only while an owner has the page turned on. The handler is
+        like that of ``add_endpoint``, but whoever asks is a stranger: it must
+        not change anything, and must return only what everyone may see. Answers
+        are reused for a few seconds, so it is not called for every visitor.
+
+        ``request_guild`` is the server the page is for, and ``request_user`` is
+        always None. Trusted sources only, like ``add_endpoint``.
+        """
+        if not trust.is_trusted(self.id):
+            raise PermissionError(
+                f"{self.id!r} came from an untrusted source and may not declare endpoints. "
+                "Mark its source trusted in the dashboard to allow this."
+            )
+
+        plugin_endpoints.register_public(self.id, path, handler)
+        self._endpoints.append(("GET", path))
+
     async def add_cog(self, cog: "commands.Cog"):
         """Register a cog and remember it, so unload can take it back out."""
         await self.bot.add_cog(cog)

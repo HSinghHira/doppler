@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import platform
@@ -27,12 +28,13 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 from utils.i18n import get_translations
-from web import discord_profile
+from web import discord_profile, public_pages
 
 from dopplerbot import __version__ as DOPPLER_VERSION
 from dopplerbot import backup, history, instances, staff
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
+from dopplerbot.plugins.api import GUILD_HEADER
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifest, PluginManifestError, load_manifest
 from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, USER_HEADER, Access, DashboardUser
 from dopplerbot import logs as bot_logs
@@ -195,7 +197,7 @@ LOGIN_STATE_TTL_SECONDS = 600
 
 # Paths reachable without being logged in.
 PUBLIC_PATHS = {"/auth/login", "/auth/callback", "/auth/logout", "/auth/access", "/auth/request"}
-PUBLIC_PREFIXES = ("/static/",)
+PUBLIC_PREFIXES = ("/static/", "/public/")
 # Reachable without a session only while setup is unfinished — there is no
 # token to log in with yet. Once it is done these fall back under the login
 # check like everything else, so they cannot be used to overwrite the token.
@@ -1412,6 +1414,19 @@ async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload, record: R
     return JSONResponse(answer)
 
 
+@bot_router.post("/api/plugins/public")
+async def toggle_public_page(bot: CurrentBot, payload: PluginTogglePayload, record: Record):
+    """Show a plugin's public page to anyone with the link, or stop doing so."""
+    answer = await _call_bot(
+        bot, "POST", "/internal/plugins/public",
+        {"plugin": payload.plugin, "enabled": payload.enabled, "guild": payload.guild},
+    )
+    _public_answers.forget(bot.id)
+    record(f"Turned {'on' if payload.enabled else 'off'} the public page of {_plugin_name(payload.plugin)}"
+           f"{await _in_server(bot, payload.guild)}", bot=bot)
+    return JSONResponse(answer)
+
+
 @bot_router.post("/api/plugins/reload")
 async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload, record: Record):
     """Swap a plugin's code in place, without restarting the bot."""
@@ -1650,6 +1665,94 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
         status_code=response.status_code,
         media_type=response.headers.get("content-type"),
     )
+
+# ---------------------------------------------------------------------
+
+# PUBLIC PAGES
+# The only pages of a plugin that need no login: read-only, and off until an owner
+# turns one on. Nothing of the visitor's is passed on to the plugin except the
+# address they asked for. See web/public_pages.py.
+_public_limiter = public_pages.Limiter()
+_public_answers = public_pages.Kept()
+
+
+async def _public_answer(request: Request, bot_id: str, plugin_id: str, guild_id: str,
+                         path: str) -> public_pages.Answer:
+    """What the bot says to a visitor, or said a moment ago."""
+    def error(status: int, text: str) -> public_pages.Answer:
+        return public_pages.Answer(status, json.dumps({"detail": text}).encode(), "application/json")
+
+    if not _public_limiter.allow(("visitor", public_pages.visitor(request)), public_pages.VISITOR_LIMIT):
+        return error(429, "Too many requests. Try again in a minute.")
+
+    bot = MAIN_BOT if bot_id == MAIN_BOT_ID else instances.find(bot_id)
+    # Dot segments are resolved on the way to the bot, and would lead elsewhere.
+    if bot is None or not bot.enabled or {".", ".."} & {plugin_id, *path.split("/")} \
+            or (guild_id and not re.fullmatch(r"[0-9]{15,22}", guild_id)):
+        return error(404, "No such page.")
+    # The page itself is the same whatever was added to its address.
+    query = "" if path == "page" else request.url.query
+    if len(query) + len(path) > 1000:
+        return error(414, "This address is too long.")
+
+    key = (bot.id, plugin_id, guild_id, path, query)
+    kept = _public_answers.get(key, public_pages.FRESH_SECONDS)
+    if kept:
+        return kept
+    if not _public_limiter.allow(("bot", bot.id), public_pages.BOT_LIMIT):
+        return _public_answers.get(key, public_pages.STALE_SECONDS) \
+            or error(429, "This page is very busy. Try again in a minute.")
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{bot_api(bot)}/internal/public/{quote(plugin_id, safe='')}/{quote(path)}",
+                params=request.query_params.multi_items() if query else None,
+                headers={GUILD_HEADER: guild_id} if guild_id else {},
+                timeout=15.0,
+            )
+    except Exception as e:
+        logging.warning("Could not get a public page from bot %s: %s", bot.id, e)
+        return error(503, "This page is not available right now.")
+
+    answer = public_pages.Answer(
+        response.status_code, response.content, response.headers.get("content-type", "application/json")
+    )
+    if answer.status < 500:
+        _public_answers.put(key, answer)
+    return answer
+
+
+def _public_response(content, status: int, headers: dict, media_type: str) -> Response:
+    headers = dict(headers)
+    if status == 429:
+        headers["Retry-After"] = "60"
+    headers["Cache-Control"] = f"public, max-age={public_pages.FRESH_SECONDS}" if status == 200 else "no-store"
+    return Response(content, status, headers, media_type)
+
+
+@app.get("/public/{bot_id}/{plugin_id}")
+@app.get("/public/{bot_id}/{plugin_id}/server/{guild_id}")
+@anyone
+async def public_page(request: Request, bot_id: str, plugin_id: str, guild_id: str = ""):
+    answer = await _public_answer(request, bot_id, plugin_id, guild_id, "page")
+    if answer.status == 200:
+        info = await get_bot_info(MAIN_BOT if bot_id == MAIN_BOT_ID else instances.find(bot_id) or MAIN_BOT)
+        content = public_pages.build(json.loads(answer.content), info, f"{request.url.path}/data", static_url)
+    else:
+        content = public_pages.message({
+            404: "There is no page here.",
+            429: "Too many requests. Try again in a minute.",
+        }.get(answer.status, "This page is not available right now."))
+    return _public_response(content, answer.status, public_pages.PAGE_HEADERS, "text/html")
+
+
+@app.get("/public/{bot_id}/{plugin_id}/data/{path:path}")
+@app.get("/public/{bot_id}/{plugin_id}/server/{guild_id}/data/{path:path}")
+@anyone
+async def public_page_data(request: Request, bot_id: str, plugin_id: str, path: str, guild_id: str = ""):
+    answer = await _public_answer(request, bot_id, plugin_id, guild_id, f"data/{path}")
+    return _public_response(answer.content, answer.status, public_pages.DATA_HEADERS, answer.media_type)
 
 # ---------------------------------------------------------------------
 
