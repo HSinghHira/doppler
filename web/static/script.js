@@ -1137,7 +1137,7 @@ function renderCatalogEntry(entry) {
 
     // With an update, the notice below has the button for it.
     const reinstall = entry.update ? ''
-        : `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
+        : `<button type="button" onclick="installPlugin(${jsArg(entry.source)}, '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${escapeHtml(entry.source)}"
                class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
                ⬆ Reinstall
            </button>`;
@@ -1148,7 +1148,7 @@ function renderCatalogEntry(entry) {
                class="bg-red-600/80 hover:bg-red-600 text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                🗑 Uninstall
            </button>`
-        : `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
+        : `<button type="button" onclick="installPlugin(${jsArg(entry.source)}, '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${escapeHtml(entry.source)}"
                class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
                ⬇ Install
            </button>`;
@@ -1282,9 +1282,9 @@ function renderSourceRow(source, installedCount) {
             <label class="flex items-center gap-2 cursor-pointer" title="Trusted sources may run sidecar containers">
                 <span class="text-[10px] text-gray-400 uppercase font-bold">Trusted</span>
                 <input type="checkbox" ${source.trusted ? 'checked' : ''} class="switch"
-                    data-run="source:${source.name}" data-act="trust" onchange="setSourceTrust('${source.name}', this)">
+                    data-run="source:${escapeHtml(source.name)}" data-act="trust" onchange="setSourceTrust(${jsArg(source.name)}, this)">
             </label>
-            <button type="button" onclick="removePluginSource('${source.name}', this)" data-run="source:${source.name}" data-act="remove"
+            <button type="button" onclick="removePluginSource(${jsArg(source.name)}, this)" data-run="source:${escapeHtml(source.name)}" data-act="remove"
                 class="bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                 Remove
             </button>
