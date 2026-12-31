@@ -116,7 +116,7 @@ without importing its Python.
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.4. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.5. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
@@ -126,6 +126,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
 | 2.1 | The `category` setting type |
@@ -290,6 +291,39 @@ self.ctx.add_endpoint("GET", "/items", self.list_items)
 > author has not been vouched for. Raises `PermissionError` otherwise — catch it
 > and carry on if the rest of your plugin works without the page.
 
+### `ctx.request_user(request)`
+
+*Since plugin API 2.5.* Who is signed in to the dashboard, inside an endpoint's
+handler. Use it to record who did something, instead of "Dashboard".
+
+| Field | |
+| --- | --- |
+| `id` | Their Discord user id, an `int`. |
+| `name` | Their display name as of their last login. |
+| `role` | `"owner"`, `"manager"` or `"moderator"`. |
+
+It is `None` while login has not been set up, so keep a fallback:
+
+```python
+async def close_ticket(self, request):
+    user = self.ctx.request_user(request)
+    closed_by = user.name if user else "Dashboard"
+    ...
+```
+
+To change an existing plugin, set `api_version` to `2.5` and do this in each
+endpoint that writes "Dashboard" somewhere. Pages need no changes: the dashboard
+adds the person to every `doppler.call` itself, and a page cannot alter it. A
+plugin that does nothing keeps working as before.
+
+- **Store the id, not only the name.** Names change, and two people can share one.
+- **The name is free text.** Escape it in HTML, and in Discord messages use
+  `discord.utils.escape_markdown(user.name)`, or mention them with `<@id>`.
+- **They may not be in the selected server.** `guild.get_member(user.id)` can be
+  `None`.
+- **Check `role` to keep an action from moderators.** Everyone who may open your
+  page can call all of its endpoints.
+
 ### `ctx.data_dir` · `ctx.savedata_dir`
 
 `data_dir` is a private folder for your files, created on first use. Each bot
@@ -441,6 +475,12 @@ if (bot.avatar_url) avatarEl.src = bot.avatar_url;
 The server selected in the dashboard, as `id`, `name` and `is_main`. For showing:
 `doppler.call` already passes it to your endpoints. The page is loaded again when
 another server is selected. Since API 2.4.
+
+### `doppler.user()`
+
+Who is signed in, as `id` (a string), `name` and `role`, or `null` while login has
+not been set up. Only for showing, such as hiding a button from moderators: decide
+what is allowed in the endpoint, with `ctx.request_user`. Since API 2.5.
 
 These calls reject rather than resolving with an error body, so
 wrap them and keep a sensible placeholder for when they fail.

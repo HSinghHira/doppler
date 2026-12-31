@@ -20,6 +20,10 @@ much less often than the bot around it.
 - A bot can be in several servers, each with its own plugin switches and settings.
   It is off by default, under Settings → Servers, and then nothing changes: the bot
   leaves every server but its main one. Plugins start turned off in a new server.
+- Plugin API 2.5: `ctx.request_user()` tells a plugin's endpoint who is signed in,
+  and `doppler.user()` tells its page, so an action can show a name instead of
+  "Dashboard". Plugins have to be updated to use it; all others keep working
+  unchanged.
 - Plugin API 2.4: settings per server, for plugins that declare `per_server`. All
   others keep working unchanged, in the main server only.
 - A home page listing every bot, where bots are added, started, stopped,
