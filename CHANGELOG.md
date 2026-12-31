@@ -4,6 +4,21 @@ Doppler's own version. The plugin API is versioned separately — a plugin
 declares the API it targets in its `plugin.json`, and that contract changes
 much less often than the bot around it.
 
+## Unreleased
+
+### Added
+
+- A home page listing every bot, where bots are added, started, stopped,
+  restarted and removed. One install can now run several, each with its own
+  server, plugin settings, sidecar containers and log. A bot's dashboard is at
+  `/bots/<id>`; an existing install keeps its data and becomes the main bot.
+  Upgrading needs `make update`, since the bot and broker images both change.
+
+### Changed
+
+- The bot container runs a supervisor that keeps one process per bot, and starts
+  the first one as soon as setup has saved a token.
+
 ## 0.5.0 — 2026-09-11
 
 ### Changed

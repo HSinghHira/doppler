@@ -12,6 +12,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Plugins](#plugins) — [provider credentials](#provider-credentials) · [sources and trust](#sources-and-trust) · [sidecar containers](#sidecar-containers)
 - [Requirements](#requirements)
 - [Quick start (Docker)](#quick-start-docker)
+- [Running several bots](#running-several-bots)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
 - [Writing a plugin](documentation.md) — the API reference
@@ -30,6 +31,9 @@ source out of the box.
 
 ### The bot
 
+- 🏠 **Several bots, one install** — the home page lists every bot, and adds,
+  starts, stops and removes them. Each has its own server, settings and log; see
+  [Running several bots](#running-several-bots).
 - 🧩 **Plugin host** — install, enable, configure and reload plugins while the
   bot stays connected. Each plugin declares its settings in code and the
   dashboard generates the form; see [documentation.md](documentation.md).
@@ -206,7 +210,7 @@ This bounds the damage; it does not make untrusted plugins safe. A plugin's
 Python still runs inside the bot's process. What it buys is that "this plugin
 needs a container" no longer means "this plugin gets root on the host".
 
-**Single-guild by design.** All settings are global, not per-server, so Doppler is meant to run one bot instance per Discord server. It auto-locks to the first server it's added to (stored as `home_guild_id` under Settings → Main) and automatically leaves any other server it's invited to, to prevent two servers from silently sharing one config.
+**One server per bot.** A bot's settings are global, not per-server, so each bot serves one Discord server; for a second server, [add a second bot](#running-several-bots). A bot auto-locks to the first server it's added to (stored as `home_guild_id` under Settings → Main) and automatically leaves any other server it's invited to, to prevent two servers from silently sharing one config.
 
 ## Requirements
 
@@ -252,6 +256,31 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+## Running several bots
+
+The dashboard opens on a home page listing every bot. **Add a bot** asks for the
+token of another Discord application, checks it with Discord and starts it; no
+container needs restarting. Each added bot needs the same two privileged intents
+as the first: **Server Members** and **Message Content**.
+
+| | |
+|---|---|
+| **Separate for each bot** | Home server, which plugins are on and their settings, plugin data, sidecar containers, log |
+| **Shared by all of them** | Installed plugin files, plugin sources and their trust, the AI provider and its key, dashboard login |
+
+- The bot from first-run setup is the **main bot**. Login is checked against its
+  server, so whoever may open the dashboard manages every bot, and the main bot
+  cannot be stopped or removed.
+- A plugin is installed once for everyone, but turned on only for the bot you
+  installed it from. Uninstalling it removes it from all of them.
+- Two bots running the music plugin each start their own Lavalink, with its own
+  memory allowance.
+- Removing a bot deletes its token and keeps its settings in
+  `savedata/bots/<application id>/`, so adding it again restores them.
+- Every bot is a separate process in the same container. That keeps them from
+  affecting each other by accident, but a plugin running in one can read the
+  others' data, tokens included.
+
 ## Configuration
 
 | `.env` variable | Required | Notes |
@@ -263,7 +292,7 @@ docker compose up -d --build
 | `DISCORD_CLIENT_SECRET` | Yes | From the Developer Portal application's OAuth2 page. Normally entered during first-run setup rather than by hand |
 | `SESSION_SECRET_KEY` | No | Generated and saved automatically on first run; don't set it yourself |
 
-Everything else — which plugins are installed and enabled, their settings, the AI provider and its key, music worker bot tokens — lives in the SQLite database (`savedata/bot.db`) and the broker's store, and is edited entirely through the web dashboard. Embed templates and their uploaded images are stored in `savedata/embeds/`.
+Everything else — which plugins are installed and enabled, their settings, the AI provider and its key, music worker bot tokens — lives in the SQLite database (`savedata/bot.db`, or `savedata/bots/<application id>/bot.db` for an added bot) and the broker's store, and is edited entirely through the web dashboard. Embed templates and their uploaded images are stored in `savedata/embeds/`.
 
 ## Common commands
 

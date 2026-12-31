@@ -1,3 +1,6 @@
+// Which bot this dashboard is for. Every request below is scoped to it.
+const BOT_BASE = `/bots/${document.body.dataset.botId}`;
+
 // ---------------------------------------------------------------------
 // LAYOUT BUILDER (Components V2): several independent cards (each its own
 // Container: own accent color, own ordered text/image blocks), all sent
@@ -24,7 +27,7 @@ async function saveSettings(event, category) {
     });
 
     try {
-        const res = await fetch('/api/save-settings', {
+        const res = await fetch(BOT_BASE + '/api/save-settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(settingsPayload)
@@ -55,7 +58,7 @@ async function saveSettings(event, category) {
 // Loading settings from the database
 async function loadSystemSettings() {
     try {
-        const response = await fetch('/api/settings/system');
+        const response = await fetch(BOT_BASE + '/api/settings/system');
         if (!response.ok) throw new Error("Unable to load settings");
 
         const data = await response.json();
@@ -95,7 +98,7 @@ function formatUptime(totalSeconds) {
 
 async function refreshStats() {
     try {
-        const res = await fetch('/api/stats');
+        const res = await fetch(BOT_BASE + '/api/stats');
         if (!res.ok) throw new Error('Failed to fetch stats');
         const data = await res.json();
 
@@ -180,7 +183,7 @@ function connectLogsWebSocket() {
     if (!panel) return;
 
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${location.host}/ws/logs`);
+    const ws = new WebSocket(`${protocol}//${location.host}${BOT_BASE}/ws/logs`);
 
     ws.onopen = () => {
         if (dot) dot.className = 'w-2 h-2 rounded-full bg-green-500';
@@ -233,14 +236,16 @@ async function saveSystemSettings(event) {
     const formData = new FormData(event.target);
 
     try {
-        const response = await fetch('/api/settings/system', {
+        const response = await fetch(BOT_BASE + '/api/settings/system', {
             method: 'POST',
             body: formData
         });
 
         const res = await response.json();
 
-        if (res.status === 'restarting') {
+        if (!response.ok) {
+            alert(`Not saved: ${res.detail || 'unknown error'}`);
+        } else if (res.status === 'restarting') {
             alert('Keys saved. The bot is restarting... The page will refresh in 5 seconds.');
             setTimeout(() => window.location.reload(), 5000);
         } else {
@@ -402,7 +407,7 @@ let guildOptions = null;
 async function ensureGuildOptions() {
     if (guildOptions) return guildOptions;
     try {
-        const res = await fetch('/api/guild/options');
+        const res = await fetch(BOT_BASE + '/api/guild/options');
         const data = await res.json();
         guildOptions = (res.ok && data.status === 'ok')
             ? data
@@ -587,7 +592,7 @@ async function loadPlugins() {
     await ensureGuildOptions();
 
     try {
-        const res = await fetch('/api/plugins');
+        const res = await fetch(BOT_BASE + '/api/plugins');
         const data = await res.json();
 
         if (!res.ok) {
@@ -606,7 +611,7 @@ async function loadPlugins() {
 
 async function rescanPlugins() {
     try {
-        await fetch('/api/plugins/rescan', { method: 'POST' });
+        await fetch(BOT_BASE + '/api/plugins/rescan', { method: 'POST' });
     } catch (e) {
         // loadPlugins() reports the failure to the user.
     }
@@ -615,7 +620,7 @@ async function rescanPlugins() {
 
 async function togglePlugin(pluginId, enabled) {
     try {
-        const res = await fetch('/api/plugins/toggle', {
+        const res = await fetch(BOT_BASE + '/api/plugins/toggle', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ plugin: pluginId, enabled })
@@ -633,7 +638,7 @@ async function togglePlugin(pluginId, enabled) {
 
 async function reloadPlugin(pluginId) {
     try {
-        const res = await fetch('/api/plugins/reload', {
+        const res = await fetch(BOT_BASE + '/api/plugins/reload', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ plugin: pluginId })
@@ -656,7 +661,7 @@ async function savePluginSettings(pluginId) {
     });
 
     try {
-        const res = await fetch('/api/plugins/settings', {
+        const res = await fetch(BOT_BASE + '/api/plugins/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ plugin: pluginId, values })
@@ -750,7 +755,7 @@ async function loadCatalog() {
     list.innerHTML = '<p class="text-xs text-gray-400">Loading catalogue...</p>';
 
     try {
-        const res = await fetch('/api/plugins/catalog');
+        const res = await fetch(BOT_BASE + '/api/plugins/catalog');
         const data = await res.json();
         if (!res.ok) {
             list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(data.detail || 'Could not reach the broker.')}</p>`;
@@ -775,7 +780,7 @@ async function installPlugin(source, pluginId) {
     if (!confirm(`Install "${pluginId}" from "${source}"?\n\nThis runs someone else's code inside your bot.`)) return;
 
     try {
-        const res = await fetch('/api/plugins/install', {
+        const res = await fetch(BOT_BASE + '/api/plugins/install', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ source, plugin: pluginId })
@@ -799,7 +804,7 @@ async function uninstallPlugin(pluginId) {
     if (!confirm(`Uninstall "${pluginId}"?\n\nIts files and any containers it started are removed. Its saved settings are kept.`)) return;
 
     try {
-        const res = await fetch('/api/plugins/uninstall', {
+        const res = await fetch(BOT_BASE + '/api/plugins/uninstall', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ plugin: pluginId })
@@ -853,7 +858,7 @@ async function loadPluginSources() {
     if (!list) return;
 
     try {
-        const res = await fetch('/api/plugins/sources');
+        const res = await fetch(BOT_BASE + '/api/plugins/sources');
         const data = await res.json();
         if (!res.ok) {
             list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(data.detail || 'Could not reach the broker.')}</p>`;
@@ -884,7 +889,7 @@ async function addPluginSource() {
     }
 
     try {
-        const res = await fetch('/api/plugins/sources/add', {
+        const res = await fetch(BOT_BASE + '/api/plugins/sources/add', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, repo, branch, label: name })
@@ -911,7 +916,7 @@ async function setSourceTrust(name, trusted) {
     }
 
     try {
-        await fetch('/api/plugins/sources/trust', {
+        await fetch(BOT_BASE + '/api/plugins/sources/trust', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, trusted })
@@ -926,7 +931,7 @@ async function removePluginSource(name) {
     if (!confirm(`Remove the source "${name}"?\n\nPlugins already installed from it stay, but stop being trusted.`)) return;
 
     try {
-        await fetch('/api/plugins/sources/remove', {
+        await fetch(BOT_BASE + '/api/plugins/sources/remove', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, trusted: false })
@@ -1051,7 +1056,7 @@ async function loadProviderModels(section, providerId) {
     };
 
     try {
-        const res = await fetch(`/api/providers/models?provider=${encodeURIComponent(providerId)}`);
+        const res = await fetch(`${BOT_BASE}/api/providers/models?provider=${encodeURIComponent(providerId)}`);
         const data = await res.json();
         if (!res.ok || data.status !== 'ok') {
             fail(data.detail || data.message || 'Could not list the models.');
@@ -1157,7 +1162,7 @@ async function loadProviders() {
     if (!host) return;
 
     try {
-        const res = await fetch('/api/providers');
+        const res = await fetch(BOT_BASE + '/api/providers');
         const data = await res.json();
         if (!res.ok) {
             host.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(data.detail || 'Could not reach the broker.')}</p>`;
@@ -1196,7 +1201,7 @@ async function saveProviders(section) {
     if (modelField && !modelField.disabled) values[provider.modelKey] = modelField.value;
 
     try {
-        const res = await fetch('/api/providers', {
+        const res = await fetch(BOT_BASE + '/api/providers', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ section, values })
@@ -1308,7 +1313,7 @@ window.addEventListener('message', async event => {
 
     if (msg.__doppler === 'bot') {
         try {
-            const res = await fetch('/api/bot-info');
+            const res = await fetch(BOT_BASE + '/api/bot-info');
             const data = await res.json().catch(() => ({}));
             // Without this a 404 resolves as if it were the bot's identity, and
             // the page silently renders its placeholder instead of reporting.
@@ -1329,7 +1334,7 @@ window.addEventListener('message', async event => {
     try {
         // Confined to this plugin's own endpoints — the frame cannot name
         // another plugin, let alone a dashboard route.
-        const res = await fetch(`/api/plugin/${pluginId}${path}`, {
+        const res = await fetch(`${BOT_BASE}/api/plugin/${pluginId}${path}`, {
             method: (msg.method || 'GET').toUpperCase(),
             headers: msg.body === undefined ? {} : { 'Content-Type': 'application/json' },
             body: msg.body === undefined ? undefined : JSON.stringify(msg.body),
@@ -1345,7 +1350,7 @@ window.addEventListener('message', async event => {
 async function loadPluginPages() {
     let pages;
     try {
-        const res = await fetch('/api/plugin-pages');
+        const res = await fetch(BOT_BASE + '/api/plugin-pages');
         if (!res.ok) return;
         pages = (await res.json()).pages || [];
     } catch (e) {
@@ -1404,7 +1409,7 @@ async function openPluginPage(pane) {
 
     const pluginId = pane.dataset.plugin;
     try {
-        const res = await fetch(`/api/plugin-page/${pluginId}`);
+        const res = await fetch(`${BOT_BASE}/api/plugin-page/${pluginId}`);
         const data = await res.json();
         if (!res.ok) {
             pane.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(data.detail || 'Could not load the page.')}</p>`;
