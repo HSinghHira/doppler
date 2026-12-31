@@ -34,6 +34,8 @@ source out of the box.
 - 🏠 **Several bots, one install** — the home page lists every bot, and adds,
   starts, stops and removes them. Each has its own server, settings and log; see
   [Running several bots](#running-several-bots).
+- 🎨 **Bot profile** — change a bot's name, picture, banner and description under
+  Settings → Profile, with a preview, instead of in the Developer Portal.
 - 🧩 **Plugin host** — install, enable, configure and reload plugins while the
   bot stays connected. Each plugin declares its settings in code and the
   dashboard generates the form; see [documentation.md](documentation.md).

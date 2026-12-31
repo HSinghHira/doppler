@@ -60,6 +60,20 @@
 .switch:checked { background: #4f46e5; }
 .switch:checked::after { transform: translateX(1.25rem); }
 
+/* --------------------------------------------------------- bot profile form */
+
+.field-error { color: #fca5a5; font-size: .75rem; margin-top: .25rem; overflow-wrap: anywhere; }
+.field-error:empty { display: none; }
+
+.profile-card { max-width: 20rem; overflow: hidden; background: #1e1f22; border: 1px solid #3f4147; border-radius: .5rem; }
+.profile-banner { aspect-ratio: 17 / 6; background: #4f46e5 center / cover no-repeat; }
+.profile-avatar {
+    width: 5.5rem; height: 5.5rem; margin: -2.75rem 0 0 1rem;
+    display: flex; align-items: center; justify-content: center;
+    background: #5c5f68 center / cover no-repeat; border: 5px solid #1e1f22; border-radius: 50%;
+    color: #fff; font-size: 1.75rem; font-weight: 700;
+}
+
 main button:active, dialog button:active { transform: translateY(1px); }
 
 /* ------------------------------------------------------------------ phones */

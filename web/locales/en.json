@@ -79,6 +79,24 @@
             "field2_description": "From your app's OAuth2 page in the Developer Portal. Setting this turns on dashboard login (the Client ID is detected automatically). The login page shows the redirect URI you'll need to register there.",
             "save": "💾 Save settings"
         },
+        "tab_profile": "🎨 Profile",
+        "profile": {
+            "title": "Profile",
+            "description": "How this bot looks on Discord. Changes are saved to Discord and show in every server it is in.",
+            "name": "Name",
+            "name_hint": "2 to 32 characters. Discord only allows a few name changes in a short time.",
+            "about": "Description",
+            "about_hint": "Shown as About Me on the bot's profile.",
+            "picture": "Picture",
+            "picture_hint": "PNG, JPEG or GIF, up to 10 MB. Square works best.",
+            "banner": "Banner",
+            "banner_hint": "PNG, JPEG or GIF, up to 10 MB. 680 × 240 pixels works best.",
+            "choose": "Choose an image",
+            "remove": "Remove",
+            "preview": "Preview",
+            "save": "💾 Save profile",
+            "undo": "Undo changes"
+        },
         "tab_providers": "🔐 AI Provider",
         "providers": {
             "title": "🔐 AI Provider",
