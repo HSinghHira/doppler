@@ -108,6 +108,9 @@ class PluginManifest:
     services: list[ServiceSpec] = field(default_factory=list)
     # An optional settings page of the plugin's own; see PagePlugin.
     page: "PagePlugin | None" = None
+    # An optional page for people who are not signed in. Declaring it publishes
+    # nothing: an owner turns it on in the dashboard. See public.py.
+    public_page: "PagePlugin | None" = None
     # Whether the plugin starts enabled the first time it is discovered.
     default_enabled: bool = True
     # Whether the plugin can serve several servers, each with its own settings.
@@ -135,6 +138,7 @@ class PluginManifest:
             "requirements": list(self.requirements),
             "services": [service.to_dict() for service in self.services],
             "page": self.page.to_dict() if self.page else None,
+            "public_page": self.public_page.to_dict() if self.public_page else None,
             "default_enabled": self.default_enabled,
             "per_server": self.per_server,
         }
@@ -274,16 +278,16 @@ def _parse_services(data: dict, plugin_id: str) -> list[ServiceSpec]:
     return services
 
 
-def _parse_page(data: dict, plugin_id: str, path: Path | None) -> "PagePlugin | None":
-    raw = data.get("page")
+def _parse_page(data: dict, plugin_id: str, path: Path | None, key: str = "page") -> "PagePlugin | None":
+    raw = data.get(key)
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise PluginManifestError(f"{plugin_id!r}: 'page' must be an object.")
+        raise PluginManifestError(f"{plugin_id!r}: {key!r} must be an object.")
 
     entry = str(raw.get("entry", "")).strip()
     if not entry:
-        raise PluginManifestError(f"{plugin_id!r}: 'page' declares no entry file.")
+        raise PluginManifestError(f"{plugin_id!r}: {key!r} declares no entry file.")
 
     # Same rule as service file mounts: the page must come from inside the
     # plugin's own folder.
@@ -299,7 +303,7 @@ def _parse_page(data: dict, plugin_id: str, path: Path | None) -> "PagePlugin | 
 
     title = str(raw.get("title", "")).strip()
     if not title:
-        raise PluginManifestError(f"{plugin_id!r}: 'page' declares no title.")
+        raise PluginManifestError(f"{plugin_id!r}: {key!r} declares no title.")
 
     return PagePlugin(
         title=title, entry=entry, icon=str(raw.get("icon", "🧩")), ui=raw.get("ui") is True,
@@ -353,6 +357,7 @@ def parse_manifest(data: dict, path: Path | None = None) -> PluginManifest:
         requirements=requirements,
         services=_parse_services(data, plugin_id),
         page=_parse_page(data, plugin_id, path),
+        public_page=_parse_page(data, plugin_id, path, "public_page"),
         default_enabled=bool(data.get("default_enabled", True)),
         per_server=data.get("per_server") is True,
         path=path,

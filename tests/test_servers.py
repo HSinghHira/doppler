@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import discord
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -69,10 +70,16 @@ PLUGIN = """
             self.ctx.add_view(self.view)
             self.bot.add_listener(direct_listener, "on_member_join")
             self.ctx.add_endpoint("GET", "/server", self.server)
+            self.ctx.add_endpoint("GET", "/private", self.server)
+            self.ctx.add_public_endpoint("/server", self.server)
+            self.ctx.add_public_endpoint("/broken", self.broken)
 
         async def server(self, request):
             guild = self.ctx.request_guild(request)
             return {"id": guild.id}
+
+        async def broken(self, request):
+            raise RuntimeError("SECRET")
 
         async def teardown(self):
             self.bot.remove_listener(direct_listener, "on_member_join")
@@ -138,6 +145,7 @@ class ServersTest(unittest.IsolatedAsyncioTestCase):
     async def install(self, plugin_id, **fields):
         folder = self.plugins / plugin_id
         folder.mkdir()
+        (folder / "public.html").write_text("<p>Board</p>")
         code = textwrap.dedent(PLUGIN).replace("ID", plugin_id)
         (folder / "plugin.py").write_text(code.replace("SHARED", str("per_server" in fields)))
         (folder / "plugin.json").write_text(json.dumps(
@@ -388,8 +396,88 @@ class ServersTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(servers.guild_id_of())
         self.assertIsNone(servers.guild_id_of(mock.Mock(spec=discord.User), "text", 5, []))
 
+    # -------------------------------------------------------- public pages
+
+    PUBLIC = {"public_page": {"title": "Board", "entry": "public.html"}}
+
+    async def public(self, plugin_id, path="page", guild=None):
+        """What a visitor gets, through the internal API's real routes."""
+        handler, info = (core.handle_public_page, {}) if path == "page" else (core.handle_public_endpoint, {"tail": path})
+        try:
+            return await self.get(handler, "/", headers={api.GUILD_HEADER: str(guild)} if guild else {},
+                                  match_info={"plugin_id": plugin_id, **info})
+        except web.HTTPNotFound as e:
+            return 404, json.loads(e.text)
+
+    async def test_a_public_page_is_off_until_it_is_turned_on(self):
+        await servers.set_home(MAIN)
+        await self.install("board", **self.PUBLIC)
+        for path in ("page", "server"):
+            self.assertEqual((await self.public("board", path))[0], 404)
+        self.assertFalse((await self.registry.describe())[0]["public_page"]["on"])
+
+        await self.post(core.handle_toggle_public_page, plugin="board", enabled=True)
+        status, page = await self.public("board")
+        self.assertEqual((status, page["html"], page["title"]), (200, "<p>Board</p>", "Board"))
+        self.assertEqual(page["server"], {"id": str(MAIN), "name": "Main", "is_main": True})
+        self.assertEqual(await self.public("board", "server"), (200, {"id": MAIN}))
+        self.assertEqual((await self.registry.describe())[0]["public_page"],
+                         {"title": "Board", "on": True, "path": "/public/main/board"})
+
+        await self.post(core.handle_toggle_public_page, plugin="board", enabled=False)
+        self.assertEqual((await self.public("board"))[0], 404)
+
+    async def test_a_public_page_reaches_only_public_endpoints_and_hides_errors(self):
+        await servers.set_home(MAIN)
+        await self.install("board", **self.PUBLIC)
+        await self.post(core.handle_toggle_public_page, plugin="board", enabled=True)
+        self.assertEqual((await self.public("board", "private"))[0], 404)
+        with self.assertLogs(level="ERROR"):
+            status, answer = await self.public("board", "broken")
+        self.assertEqual(status, 500)
+        self.assertNotIn("SECRET", json.dumps(answer))
+
+        await self.registry.unload("board")
+        self.assertEqual((await self.public("board"))[0], 404)
+        self.assertIsNone(core.plugin_endpoints.lookup_public("board", "/server"))
+
+    async def test_each_server_has_its_own_public_page(self):
+        await self.several()
+        await self.install("board", per_server=True, **self.PUBLIC)
+        on = {"plugin": "board", "enabled": True, "guild": str(OTHER)}
+        self.assertEqual((await self.post(core.handle_toggle_public_page, **on))[0], 409)  # the plugin is off there
+        await servers.switch("board", OTHER, True)
+        self.assertEqual((await self.post(core.handle_toggle_public_page, **on))[0], 200)
+
+        self.assertEqual((await self.public("board"))[0], 404)
+        self.assertEqual(await self.public("board", "server", OTHER), (200, {"id": OTHER}))
+        self.assertEqual((await self.public("board", guild=999999999999999999))[0], 404)
+
+        await servers.switch("board", OTHER, False)
+        self.assertEqual((await self.public("board", guild=OTHER))[0], 404)
+
+    async def test_uninstalling_turns_public_pages_off(self):
+        await self.several()
+        await self.install("board", per_server=True, **self.PUBLIC)
+        await servers.switch("board", OTHER, True)
+        for guild in ("", str(OTHER)):
+            await self.post(core.handle_toggle_public_page, plugin="board", enabled=True, guild=guild)
+        await self.post(core.handle_unload_plugin, plugin="board")
+        await self.registry.load("board")
+        self.assertEqual([(await self.public("board", guild=g))[0] for g in (None, OTHER)], [404, 404])
+
+    async def test_an_untrusted_plugin_has_no_public_page(self):
+        await servers.set_home(MAIN)
+        await self.install("board", **self.PUBLIC)
+        await self.post(core.handle_toggle_public_page, plugin="board", enabled=True)
+        with mock.patch.object(trust, "is_trusted", lambda plugin_id: False):
+            self.assertEqual((await self.public("board"))[0], 404)
+            self.assertIsNone((await self.registry.describe())[0]["public_page"])
+            self.assertEqual((await self.post(core.handle_toggle_public_page, plugin="board", enabled=True))[0], 409)
+
 
 leave_of = {}
+
 
 if __name__ == "__main__":
     unittest.main()

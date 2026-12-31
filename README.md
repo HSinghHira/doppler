@@ -14,6 +14,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Quick start (Docker)](#quick-start-docker)
 - [Running several bots](#running-several-bots)
 - [Staff](#staff)
+- [Public pages](#public-pages)
 - [Activity](#activity)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
@@ -224,6 +225,7 @@ needs a container" no longer means "this plugin gets root on the host".
 - The OAuth2 **Client Secret** from the same application, and each address you open the dashboard from registered under **OAuth2 → Redirects**. Both are needed to finish first-run setup.
 - Optional, depending on which plugins you install:
   - An API key for whichever AI provider you pick: [Gemini](https://aistudio.google.com/apikey), [DeepSeek](https://platform.deepseek.com/api_keys), or [OpenAI](https://platform.openai.com/api-keys). AI chat needs one; translation can use it instead of the keyless backend.
+  - For plugins that show who is online: the **Presence Intent** privileged intent, and then **Settings → Main Settings → See online status and activity**. It is off by default, and without the intent the bot starts without it
   - For **Server Protect**: the **Server Members Intent** privileged intent (needed to detect joins at all)
 
 ## Quick start (Docker)
@@ -298,6 +300,7 @@ approves them under **Staff** on the home page, with a role and the bots it is f
 | Plugin pages, such as tickets | the chosen ones | all | all |
 | Turn plugins on and off, change their settings | | ✓ | ✓ |
 | Keys and passwords in plugin settings | | | ✓ |
+| Turn public pages on and off | | | ✓ |
 | Install plugins, bot settings, tokens, AI keys, log, backups | | | ✓ |
 | Add bots, approve staff, see the activity history | | | ✓ |
 
@@ -310,6 +313,25 @@ approves them under **Staff** on the home page, with a role and the bots it is f
   ask again until you allow it, and **Let people ask for access** turns sign-up
   off altogether.
 - The list is in `savedata/staff.json` and not part of a backup.
+
+## Public pages
+
+A plugin can offer a page that anyone can open without logging in, such as a
+leaderboard. It is off until an owner turns it on under the plugin on the
+**Plugins** page, which then shows the link to share.
+
+- Each server has its own page, link and switch. Turning the plugin off, or
+  uninstalling it, takes its page away too.
+- Visitors can only read. The page cannot use the dashboard, even when a signed-in
+  owner opens it, and only plugins from a trusted source can have one.
+- One visitor gets 120 requests a minute, and answers are reused for 15 seconds, so
+  a busy page does not slow the bot down.
+- Search engines are asked not to list it. Anyone who has the link can still pass it
+  on, and it shows whatever the plugin puts on it, such as members' names.
+- The link has the address of your dashboard in it. People outside your network can
+  only open it if they can reach that address. A reverse proxy may let through just
+  `/public/` and `/static/`.
+- Which pages are on is part of a backup, so restoring one can turn them on again.
 
 ## Activity
 

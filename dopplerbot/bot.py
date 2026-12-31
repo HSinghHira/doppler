@@ -6,20 +6,25 @@ import json
 import os
 import logging
 import math
+import mimetypes
+import signal
 from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
 from dopplerbot import __version__
+from dopplerbot import presence
 from dopplerbot import servers
 from dopplerbot.instances import MAIN_PORT
 from dopplerbot import logs as bot_logs
 from dopplerbot.database import init_db, get_settings, close_db
 from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import public as public_pages
 from dopplerbot.plugins import trust as plugin_trust
-from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE
+from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE, SettingType
+from dopplerbot.plugins.images import MAX_BODY_BYTES
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, plugin_id_of
 
 load_dotenv()
@@ -50,6 +55,7 @@ intents.guilds = True
 # Privileged; must also be enabled in the Discord Developer Portal. Required for
 # on_member_join, which Server Protect uses to post the verify prompt.
 intents.members = True
+# The third privileged one, presences, is optional; main() adds it. See presence.py.
 
 # Resolved at startup rather than at import: the token may not exist yet on a
 # fresh install, and the dashboard's first-run setup writes it while this
@@ -237,6 +243,47 @@ async def handle_leave_server(request):
 
 # ---------------------------------------------------------------------
 
+# MEMBERS' ONLINE STATUS
+def restart_soon() -> None:
+    """Stop as if asked to by the supervisor, which then starts the bot again."""
+    # Later, so that the request asking for it still gets its answer.
+    asyncio.get_running_loop().call_later(0.5, signal.raise_signal, signal.SIGINT)
+
+
+async def handle_presence(request):
+    return web.json_response({
+        "status": "ok",
+        "enabled": await presence.is_switched_on(),
+        # Not the same while Discord does not allow it.
+        "active": bot.intents.presences,
+        "ready": bot.is_ready(),
+    })
+
+
+async def handle_switch_presence(request):
+    enabled = bool((await request.json()).get("enabled"))
+    if enabled:
+        allowed = await presence.is_allowed(await resolve_token())
+        if allowed is None:
+            return web.json_response(
+                {"status": "error", "message": "Could not check this with Discord. Try again in a moment."},
+                status=502,
+            )
+        if not allowed:
+            return web.json_response({
+                "status": "error",
+                "message": "Discord does not allow this yet. Turn on Presence Intent on the bot's page in "
+                           "the Developer Portal, save it there, then try again.",
+            }, status=409)
+    await presence.switch(enabled)
+    restarting = enabled != bot.intents.presences
+    if restarting:
+        logging.info("Restarting to switch online status %s.", "on" if enabled else "off")
+        restart_soon()
+    return web.json_response({"status": "ok", "restarting": restarting})
+
+# ---------------------------------------------------------------------
+
 # DASHBOARD LOGIN AUTHORIZATION
 # Called by the web dashboard after a Discord OAuth login, to decide whether
 # the authenticated account may enter the panel: the home guild's owner, or
@@ -326,6 +373,23 @@ async def handle_reload_plugin(request):
     return web.json_response({"status": "ok"})
 
 
+async def handle_setting_image(request):
+    """The picture in one image setting, for the preview in its form."""
+    plugin_id, key = request.query.get("plugin"), request.query.get("key", "")
+    entry = bot.plugins.loaded.get(plugin_id)
+    guild_id = requested_guild(request.query.get("guild"))
+    path = None
+    if entry is not None:
+        settings = entry.context.settings
+        if any(s.key == key and s.type is SettingType.IMAGE and not s.hidden for s in settings.schema):
+            if guild_id is not None and entry.manifest.per_server:
+                settings = settings.for_guild(guild_id)
+            path = await settings.get(key)
+    if path is None:
+        return web.json_response({"status": "error", "message": "No such image"}, status=404)
+    return web.Response(body=path.read_bytes(), content_type=mimetypes.guess_type(path.name)[0] or "image/webp")
+
+
 async def handle_plugin_settings(request):
     """Save a running plugin's settings, validated against its declared schema."""
     data = await request.json()
@@ -343,6 +407,10 @@ async def handle_plugin_settings(request):
         settings = entry.context.settings
         if guild_id is not None:
             settings = settings.for_guild(guild_id)
+        # All of them first, so that one bad value does not leave half saved.
+        for field in entry.context.settings.schema:
+            if field.key in values and field.type is not SettingType.IMAGE:
+                field.to_stored(values[field.key])
         for key, value in values.items():
             await settings.set(key, value)
     except Exception as e:
@@ -440,6 +508,8 @@ async def handle_unload_plugin(request):
     plugin_id = (await request.json()).get("plugin")
     if await bot.plugins.unload(plugin_id, stop_services=True):
         schedule_sync()
+    # Only ever asked for because the plugin is being uninstalled.
+    await public_pages.forget(plugin_id)
     return web.json_response({"status": "ok"})
 
 
@@ -451,6 +521,8 @@ async def handle_uninstall_plugin(request):
     await bot.plugins.unload(plugin_id, stop_services=True)
 
     response = await _call_broker("POST", "/plugins/uninstall", data)
+    if response.status == 200:
+        await public_pages.forget(plugin_id)
     bot.plugins.discover()
     schedule_sync()
     return response
@@ -467,13 +539,13 @@ def _page_revision(manifest, path: Path) -> str:
     return hashlib.sha256(manifest.version.encode() + b"\n" + path.read_bytes()).hexdigest()[:16]
 
 
-def _page_file(manifest) -> Path | None:
+def _page_file(manifest, page) -> Path | None:
     """The page's file, or None if it is missing.
 
     The manifest parser rejects escaping paths, but a symlink placed inside the
     plugin folder could still point outside it.
     """
-    path = (manifest.path / manifest.page.entry).resolve()
+    path = (manifest.path / page.entry).resolve()
     return path if path.is_relative_to(manifest.path.resolve()) and path.is_file() else None
 
 
@@ -483,7 +555,7 @@ async def handle_list_plugin_pages(request):
     for plugin_id, entry in bot.plugins.loaded.items():
         page = entry.manifest.page
         if page and plugin_trust.is_trusted(plugin_id):
-            path = _page_file(entry.manifest)
+            path = _page_file(entry.manifest, page)
             pages.append({
                 "plugin": plugin_id,
                 "title": page.title,
@@ -512,12 +584,17 @@ async def handle_plugin_page(request):
             {"status": "error", "message": f"{plugin_id!r} came from an untrusted source."}, status=403
         )
 
-    path = _page_file(entry.manifest)
+    path = _page_file(entry.manifest, entry.manifest.page)
     if path is None:
         return web.json_response({"status": "error", "message": "Page file is missing"}, status=404)
 
     return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/plain",
                         headers={"X-Doppler-Revision": _page_revision(entry.manifest, path)})
+
+
+def _read_page(manifest, page) -> str | None:
+    path = _page_file(manifest, page)
+    return path.read_text(encoding="utf-8") if path else None
 
 # ---------------------------------------------------------------------
 
@@ -556,6 +633,67 @@ async def handle_plugin_endpoint(request):
     return result
 
 
+# PUBLIC PAGES
+# What the dashboard passes on from people who are not signed in. A page that is
+# off, missing or not trusted gets the same answer as one that never existed.
+async def _requested_public_page(request):
+    """The plugin id, server and page of a request; 404 unless the page is on."""
+    plugin_id = request.match_info["plugin_id"]
+    guild_id = requested_guild(request.headers.get(GUILD_HEADER))
+    page = bot.plugins.public_page_of(plugin_id, guild_id)
+    if page is None or not await public_pages.is_on(plugin_id, guild_id):
+        raise web.HTTPNotFound(
+            text=json.dumps({"status": "error", "message": "No such page"}), content_type="application/json"
+        )
+    return plugin_id, guild_id, page
+
+
+async def handle_public_page(request):
+    plugin_id, guild_id, page = await _requested_public_page(request)
+    html = _read_page(bot.plugins.loaded[plugin_id].manifest, page)
+    if html is None:
+        return web.json_response({"status": "error", "message": "Page file is missing"}, status=404)
+
+    guild = bot.get_guild(guild_id) if guild_id else next(iter(bot.guilds), None)
+    return web.json_response({
+        "html": html,
+        "title": page.title,
+        "ui": page.ui,
+        "server": {"id": str(guild.id), "name": guild.name, "is_main": guild_id is None} if guild else None,
+    })
+
+
+async def handle_public_endpoint(request):
+    plugin_id, _, _ = await _requested_public_page(request)
+    path = "/" + request.match_info["tail"]
+    handler = plugin_endpoints.lookup_public(plugin_id, path)
+    if handler is None:
+        return web.json_response({"status": "error", "message": "No such page"}, status=404)
+
+    try:
+        result = await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception:
+        # What went wrong is for the log, not for strangers.
+        logging.exception("Public endpoint %s of %s failed", path, plugin_id)
+        return web.json_response({"status": "error", "message": "Something went wrong."}, status=500)
+    return web.json_response(result) if isinstance(result, dict) else result
+
+
+async def handle_toggle_public_page(request):
+    data = await request.json()
+    plugin_id, enabled = data.get("plugin"), bool(data.get("enabled"))
+    guild_id = requested_guild(data.get("guild"))
+
+    if enabled and bot.plugins.public_page_of(plugin_id, guild_id) is None:
+        return web.json_response(
+            {"status": "error", "message": "This plugin has no public page, or is not running here."}, status=409
+        )
+    await public_pages.switch(plugin_id, guild_id, enabled)
+    return web.json_response({"status": "ok"})
+
+
 async def handle_list_plugin_endpoints(request):
     return web.json_response({"status": "ok", "endpoints": plugin_endpoints.declared()})
 
@@ -563,17 +701,22 @@ async def handle_list_plugin_endpoints(request):
 
 # START INTERNAL API
 async def start_internal_api():
-    app = web.Application()
+    # A picture travels as text inside JSON, which makes it a third larger.
+    app = web.Application(client_max_size=MAX_BODY_BYTES + 1)
     app.router.add_get("/internal/stats", handle_stats)
     app.router.add_get("/internal/servers", handle_servers)
     app.router.add_post("/internal/servers/several", handle_allow_several)
     app.router.add_post("/internal/servers/leave", handle_leave_server)
+    app.router.add_get("/internal/presence", handle_presence)
+    app.router.add_post("/internal/presence", handle_switch_presence)
     app.router.add_post("/internal/check-admin", handle_check_admin)
     app.router.add_get("/internal/plugins", handle_list_plugins)
     app.router.add_post("/internal/plugins/rescan", handle_rescan_plugins)
     app.router.add_post("/internal/plugins/toggle", handle_toggle_plugin)
     app.router.add_post("/internal/plugins/reload", handle_reload_plugin)
     app.router.add_post("/internal/plugins/settings", handle_plugin_settings)
+    app.router.add_post("/internal/plugins/public", handle_toggle_public_page)
+    app.router.add_get("/internal/plugins/image", handle_setting_image)
     app.router.add_get("/internal/sources", handle_sources)
     app.router.add_post("/internal/sources/add", handle_add_source)
     app.router.add_post("/internal/sources/trust", handle_trust_source)
@@ -587,6 +730,8 @@ async def start_internal_api():
     app.router.add_get("/internal/guild/options", handle_guild_options)
     app.router.add_get("/internal/plugin-pages", handle_list_plugin_pages)
     app.router.add_get("/internal/plugin-page/{plugin_id}", handle_plugin_page)
+    app.router.add_get("/internal/public/{plugin_id}/page", handle_public_page)
+    app.router.add_get("/internal/public/{plugin_id}/data/{tail:.*}", handle_public_endpoint)
     app.router.add_route("*", "/internal/plugin/{plugin_id}/{tail:.*}", handle_plugin_endpoint)
     # This API is only polled internally (e.g. every few seconds by the dashboard's
     # stats tab) — per-request access logs here are just noise in the log file.
@@ -835,6 +980,10 @@ async def main():
                 "this container will pick it up on its next restart."
             )
             return
+
+        # The bot keeps this very object, and reads it when it connects. Before the
+        # plugins, so that they can tell in setup().
+        intents.presences = await presence.should_ask_for(token)
 
         async with bot:
             await bot.plugins.load_all()

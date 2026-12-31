@@ -150,7 +150,7 @@ class PageTest(unittest.TestCase):
 
             def revision(version="1.0"):
                 plugin = parse_manifest(manifest(version=version, page={"title": "T", "entry": "page.html"}), folder)
-                return dopplerbot._page_revision(plugin, dopplerbot._page_file(plugin))
+                return dopplerbot._page_revision(plugin, dopplerbot._page_file(plugin, plugin.page))
 
             first = revision()
             self.assertEqual(revision(), first)
