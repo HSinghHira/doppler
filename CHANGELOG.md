@@ -8,6 +8,10 @@ much less often than the bot around it.
 
 ### Added
 
+- An Activity page, linked from the home page and each bot's sidebar, says who changed
+  what in the dashboard and when. It can be filtered by person and bot, and is for
+  owners only. Tokens, keys and texts are never in it, only that they changed. Plugins
+  need no update: using an action on a plugin's page is recorded by its address.
 - Staff accounts. Anyone can sign in with Discord and ask for access; an owner
   approves them on the new Staff page and makes them a moderator, who only opens
   chosen plugin pages, or a manager, who also changes plugin settings. Neither can

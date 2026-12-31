@@ -64,7 +64,9 @@ class FakeDiscord:
         return self._answer({})
 
 
-class StaffTest(unittest.TestCase):
+class DashboardTest(unittest.TestCase):
+    """The dashboard with a main bot, an owner and someone else, and no network."""
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -120,6 +122,8 @@ class StaffTest(unittest.TestCase):
         staff.allow(HELPER, role, list(bots), list(plugins))
         return client
 
+
+class StaffTest(DashboardTest):
     # ------------------------------------------------------------ signing up
 
     def test_a_stranger_has_nothing_until_approved(self):

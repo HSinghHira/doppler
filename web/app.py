@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Callable
 from dotenv import load_dotenv
 from utils.env_editor import update_env_file
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, WebSocketException
@@ -30,10 +30,10 @@ from utils.i18n import get_translations
 from web import discord_profile
 
 from dopplerbot import __version__ as DOPPLER_VERSION
-from dopplerbot import backup, instances, staff
+from dopplerbot import backup, history, instances, staff
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
-from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifestError, load_manifest
+from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifest, PluginManifestError, load_manifest
 from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, USER_HEADER, Access, DashboardUser
 from dopplerbot import logs as bot_logs
 from discord import __version__ as discord_version
@@ -117,6 +117,23 @@ async def current_bot(connection: HTTPConnection, access: CurrentAccess) -> BotI
 
 
 CurrentBot = Annotated[BotInstance, Depends(current_bot)]
+
+# ACTIVITY HISTORY
+# Every route that changes something takes a `record: Record` and calls it once
+# the change is made: record("Restarted the bot", bot=bot). tests/test_history.py
+# fails for one that does not. Never pass it a value that could be a secret.
+
+def recorder(request: Request, access: CurrentAccess):
+    person = signed_in_person(request)
+    role = access.role if person and access else ""
+
+    def record(text: str, details: list[str] = (), bot: BotInstance | None = None, repetitive: bool = False):
+        history.add(person, role, text, details, repetitive=repetitive,
+                    bot_id=bot.id if bot else "", bot_name=bot.name if bot else "")
+    return record
+
+
+Record = Annotated[Callable[..., None], Depends(recorder)]
 
 # Every bot runs in the one bot container, each on its own port.
 BOT_HOST = os.getenv("BOT_HOST", "doppler_discord_bot")
@@ -541,7 +558,7 @@ async def list_bots(access: CurrentAccess):
 
 
 @app.post("/api/bots")
-async def add_bot(payload: AddBotPayload):
+async def add_bot(payload: AddBotPayload, record: Record):
     token = payload.token.strip()
     check = await _verify_bot_token(token)
     if not check["valid"]:
@@ -565,6 +582,7 @@ async def add_bot(payload: AddBotPayload):
     except ValueError as e:  # added by another request in the meantime
         raise HTTPException(status_code=409, detail=str(e)) from e
     _identity_cache.pop(f"bot:{bot_id}", None)
+    record("Added the bot", bot=BotInstance(bot_id, name))
 
     return JSONResponse({
         "id": bot_id,
@@ -575,21 +593,24 @@ async def add_bot(payload: AddBotPayload):
 
 
 @app.post("/api/bots/{bot_id}/enabled")
-async def set_bot_enabled(bot: CurrentBot, payload: BotEnabledPayload):
+async def set_bot_enabled(bot: CurrentBot, payload: BotEnabledPayload, record: Record):
     instances.update(_added_bot(bot).id, enabled=payload.enabled)
+    record("Started the bot" if payload.enabled else "Stopped the bot", bot=bot)
     return JSONResponse({"status": "ok"})
 
 
 @app.post("/api/bots/{bot_id}/restart")
-async def restart_bot(bot: CurrentBot):
+async def restart_bot(bot: CurrentBot, record: Record):
     instances.update(_added_bot(bot).id, restart=True)
+    record("Restarted the bot", bot=bot)
     return JSONResponse({"status": "ok"})
 
 
 @app.delete("/api/bots/{bot_id}")
-async def remove_bot(bot: CurrentBot):
+async def remove_bot(bot: CurrentBot, record: Record):
     """Stop a bot and forget its token. Its settings stay on disk."""
     instances.remove(_added_bot(bot).id)
+    record("Removed the bot", bot=bot)
     await set_settings("discord_bot_token", "", "Main", bot_id=bot.id)
     await asyncio.to_thread(backup.forget_requests, bot.id)
     await close_db(bot.id)
@@ -620,6 +641,11 @@ def _staff_call(function, *args) -> JSONResponse:
     except KeyError as e:
         raise HTTPException(status_code=404, detail="This person is no longer on the list.") from e
     return JSONResponse({"status": "ok"})
+
+
+def _staff_name(user_id: str) -> str:
+    member = staff.find(user_id)
+    return member.name if member else user_id
 
 
 def _plugins_with_pages() -> list[dict]:
@@ -656,23 +682,94 @@ async def list_staff():
 
 
 @app.post("/api/staff/open")
-async def set_signup_open(payload: SignupOpenPayload):
-    return _staff_call(staff.set_open, payload.open)
+async def set_signup_open(payload: SignupOpenPayload, record: Record):
+    answer = _staff_call(staff.set_open, payload.open)
+    record("Let people ask for access" if payload.open else "Stopped people from asking for access")
+    return answer
 
 
 @app.post("/api/staff/{user_id}")
-async def allow_staff(user_id: str, payload: StaffAccessPayload):
-    return _staff_call(staff.allow, user_id, payload.role, payload.bots, payload.plugins)
+async def allow_staff(user_id: str, payload: StaffAccessPayload, record: Record):
+    is_change = staff.access_for(user_id) is not None
+    answer = _staff_call(staff.allow, user_id, payload.role, payload.bots, payload.plugins)
+
+    details = [f"Role: {payload.role}"]
+    if payload.role == MODERATOR:
+        titles = {plugin["id"]: plugin["name"] for plugin in _plugins_with_pages()}
+        details.append("Plugin pages: " + (", ".join(titles.get(p, p) for p in payload.plugins) or "none"))
+    bots = {bot.id: bot for bot in instances.load_all()}
+    names = [(await get_bot_info(bots[b]))["global_name"] if b in bots else b for b in payload.bots]
+    details.append("Bots: " + ", ".join(names))
+    name = _staff_name(user_id)
+    record(f"Changed what {name} may do" if is_change else f"Gave {name} access", details)
+    return answer
 
 
 @app.post("/api/staff/{user_id}/decline")
-async def decline_staff(user_id: str):
-    return _staff_call(staff.decline, user_id)
+async def decline_staff(user_id: str, record: Record):
+    answer = _staff_call(staff.decline, user_id)
+    record(f"Declined {_staff_name(user_id)}")
+    return answer
 
 
 @app.delete("/api/staff/{user_id}")
-async def remove_staff(user_id: str):
-    return _staff_call(staff.remove, user_id)
+async def remove_staff(user_id: str, record: Record):
+    member = staff.find(user_id)
+    answer = _staff_call(staff.remove, user_id)
+    if member:
+        record(f"Let {member.name} ask for access again" if member.status == staff.DECLINED
+               else f"Took {member.name} off the staff list")
+    return answer
+
+
+# ---------------------------------------------------------------------
+
+# ACTIVITY HISTORY PAGE
+HISTORY_PAGE_SIZE = 50
+
+
+@app.get("/history", response_class=HTMLResponse)
+async def history_page(request: Request):
+    return templates.TemplateResponse(
+        request=request, name="history.html", context={"t": get_translations("en"), **await _signed_in(request)}
+    )
+
+
+@app.get("/api/history")
+async def list_history(user: str = "", bot: str = "", search: str = "", after: str = ""):
+    """The latest changes, or the ones that come after the entry `after`."""
+    entries = await asyncio.to_thread(history.load)
+
+    # Newest first, so the first name seen for someone is their latest one.
+    people, bot_names = {}, {}
+    for entry in entries:
+        if entry["user_id"]:
+            people.setdefault(entry["user_id"], entry["user"])
+        if entry["bot"]:
+            bot_names.setdefault(entry["bot"], entry["bot_name"] or entry["bot"])
+    bots = instances.load_all()
+    infos = await asyncio.gather(*map(get_bot_info, bots))
+    bot_names.update({b.id: info["global_name"] for b, info in zip(bots, infos)})
+
+    words = search.casefold().split()
+
+    def matches(entry: dict) -> bool:
+        if (user and entry["user_id"] != user) or (bot and entry["bot"] != bot):
+            return False
+        text = " ".join([entry["text"], entry["user"], *entry["details"]]).casefold()
+        return all(word in text for word in words)
+
+    if after:
+        ids = [entry["id"] for entry in entries]
+        # One that has gone was the oldest there is, so nothing comes after it.
+        entries = entries[ids.index(after) + 1:] if after in ids else []
+    found = [entry for entry in entries if matches(entry)]
+    return JSONResponse({
+        "entries": [{**entry, "bot_name": bot_names.get(entry["bot"], "")} for entry in found[:HISTORY_PAGE_SIZE]],
+        "more": len(found) > HISTORY_PAGE_SIZE,
+        "people": [{"id": i, "name": name} for i, name in sorted(people.items(), key=lambda p: p[1].casefold())],
+        "bots": [{"id": i, "name": name} for i, name in bot_names.items()],
+    })
 
 
 # ---------------------------------------------------------------------
@@ -847,7 +944,7 @@ async def setup_status():
 
 
 @app.post("/api/setup/save")
-async def setup_save(payload: SetupSecretPayload):
+async def setup_save(payload: SetupSecretPayload, record: Record):
     # Re-verified here rather than trusting the browser: the buttons that
     # enabled saving live on the client, and this endpoint is reachable without
     # them.
@@ -875,6 +972,7 @@ async def setup_save(payload: SetupSecretPayload):
 
     global _cached_client_id
     _cached_client_id = token_check["client_id"]
+    record("Set up the main bot", bot=MAIN_BOT)
 
     return JSONResponse({
         "status": "ok",
@@ -939,7 +1037,7 @@ async def get_system_settings(bot: CurrentBot):
 
 # ---------------------------------------------------------------------
 
-async def _replace_token(bot: BotInstance, token: str) -> dict:
+async def _replace_token(bot: BotInstance, token: str, record: Callable[..., None]) -> dict:
     """Give an added bot a new token for the same Discord application."""
     if token == await bot_token(bot):
         return {"status": "ok"}
@@ -956,6 +1054,7 @@ async def _replace_token(bot: BotInstance, token: str) -> dict:
     await set_settings("discord_bot_token", token, "Main", bot_id=bot.id)
     instances.update(bot.id, restart=True)
     forget_identities()
+    record("Replaced the bot token", bot=bot)
     return {"status": "restarting"}
 
 
@@ -964,11 +1063,12 @@ async def _replace_token(bot: BotInstance, token: str) -> dict:
 async def save_new_key(
     bot: CurrentBot,
     background_tasks: BackgroundTasks,
+    record: Record,
     DISCORD_BOT_TOKEN: str = Form(...),
     DISCORD_CLIENT_SECRET: str = Form(""),
 ):
     if not bot.is_main:
-        return await _replace_token(bot, DISCORD_BOT_TOKEN.strip())
+        return await _replace_token(bot, DISCORD_BOT_TOKEN.strip(), record)
 
     current_token = os.getenv("DISCORD_BOT_TOKEN", "")
     token_changed = False
@@ -977,8 +1077,11 @@ async def save_new_key(
         if DISCORD_BOT_TOKEN != current_token:
             update_env_file("DISCORD_BOT_TOKEN", DISCORD_BOT_TOKEN)
             token_changed = True
+            record("Replaced the bot token", bot=bot)
 
     if DISCORD_CLIENT_SECRET and not DISCORD_CLIENT_SECRET.startswith("****"):
+        if DISCORD_CLIENT_SECRET != os.getenv("DISCORD_CLIENT_SECRET", ""):
+            record("Replaced the client secret", bot=bot)
         update_env_file("DISCORD_CLIENT_SECRET", DISCORD_CLIENT_SECRET)
         os.environ["DISCORD_CLIENT_SECRET"] = DISCORD_CLIENT_SECRET
 
@@ -1026,7 +1129,7 @@ async def get_profile(bot: CurrentBot):
 
 
 @bot_router.post("/api/profile")
-async def save_profile(bot: CurrentBot, payload: ProfilePayload):
+async def save_profile(bot: CurrentBot, payload: ProfilePayload, record: Record):
     """Answers with what was saved and, field by field, what Discord refused."""
     token = await _profile_token(bot)
     changes, refused = payload.model_dump(exclude_unset=True), {}
@@ -1046,21 +1149,25 @@ async def save_profile(bot: CurrentBot, payload: ProfilePayload):
         # What the home page falls back to while Discord cannot be asked.
         if not bot.is_main:
             instances.update(bot.id, name=info["global_name"])
+    done = [field for field in changes if field not in errors]
+    if done:
+        labels = {"username": "Name", "avatar": "Picture"}
+        record("Changed the bot's profile", [labels.get(field, field.capitalize()) for field in done], bot=bot)
     return JSONResponse({"saved": saved, "errors": {**refused, **errors}})
 
 # ---------------------------------------------------------------------
 
 # SAVE SETTINGS
 @bot_router.post("/api/save-settings")
-async def save_settings(bot: CurrentBot, request: Request):
+async def save_settings(bot: CurrentBot, request: Request, record: Record):
     data = await request.json()
     category = data.get("category", "Main")
     settings = data.get("settings", {})
+    current = await get_settings_by_category(category, bot_id=bot.id)
 
     # The main server's settings are the plugins' ordinary ones, so with several
     # servers a change here would give one server the settings of another.
     if category == "Main" and "home_guild_id" in settings:
-        current = await get_settings_by_category("Main", bot_id=bot.id)
         if (current.get("multi_server") == "true"
                 and str(settings["home_guild_id"]).strip() != current.get("home_guild_id", "")):
             raise HTTPException(
@@ -1070,6 +1177,13 @@ async def save_settings(bot: CurrentBot, request: Request):
 
     for key, value in settings.items():
         await set_settings(key, str(value), category, bot_id=bot.id)
+
+    # Without the values: some of these are keys.
+    changed = [key for key, value in settings.items() if str(value) != str(current.get(key, ""))]
+    if changed:
+        labels = {"home_guild_id": "Main server"}
+        record("Changed the bot's settings",
+               [labels.get(key, key.replace("_", " ").capitalize()) for key in changed], bot=bot)
 
     return JSONResponse({"status": "ok", "message": "Settings saved successfully!"})
 
@@ -1160,10 +1274,15 @@ async def get_provider_models(provider: str = ""):
 
 
 @bot_router.post("/api/providers")
-async def set_providers(payload: ProviderPayload):
-    return JSONResponse(await _call_broker(
-        "POST", "/providers", {"section": payload.section, "values": payload.values}
-    ))
+async def set_providers(payload: ProviderPayload, record: Record):
+    answer = await _call_broker("POST", "/providers", {"section": payload.section, "values": payload.values})
+    # The keys go by their name alone; an empty one was left as it is.
+    details = [
+        f"New {key.replace('_', ' ')}" if key.endswith("_key") else f"{key.replace('_', ' ')}: {value or 'default'}"
+        for key, value in payload.values.items() if value or not key.endswith("_key")
+    ]
+    record("Saved the AI provider, for all bots", [line[:1].upper() + line[1:] for line in details])
+    return JSONResponse(answer)
 
 
 # `guild` is the server a request is about, empty for the main one.
@@ -1181,6 +1300,69 @@ class PluginSettingsPayload(BaseModel):
     plugin: str
     values: dict
     guild: str = ""
+
+
+def _installed(plugin_id: str) -> PluginManifest | None:
+    """Read from the installed files, so it does not take a running bot."""
+    if Path(plugin_id).name != plugin_id:
+        return None
+    try:
+        return load_manifest(BASE_DIR / "plugins" / plugin_id)
+    except (PluginManifestError, OSError):
+        return None
+
+
+def _plugin_name(plugin_id: str) -> str:
+    manifest = _installed(plugin_id)
+    return manifest.name if manifest else plugin_id
+
+
+async def _in_server(bot: BotInstance, guild: str) -> str:
+    """Names the server in a line of the history, unless it is the main one."""
+    if not guild:
+        return ""
+    try:
+        listed = (await _call_bot(bot, "GET", "/internal/servers"))["servers"]
+    except HTTPException:
+        listed = []
+    return f" in {next((s['name'] for s in listed if s['id'] == guild), f'server {guild}')}"
+
+
+async def _plugin_settings(bot: BotInstance, plugin_id: str, guild: str) -> tuple[list[dict], dict]:
+    """The fields of a plugin's settings form, and what is in them."""
+    plugins = (await _call_bot(bot, "GET", "/internal/plugins", {"guild": guild}))["plugins"]
+    plugin = next((p for p in plugins if p["id"] == plugin_id), None)
+    return (plugin["settings_schema"], plugin["values"]) if plugin else ([], {})
+
+
+def _settings_changes(schema: list[dict], before: dict, values: dict) -> list[str]:
+    """What saving `values` changed, as lines for the history.
+
+    With the value itself only where it cannot be private: a text may hold a
+    password or a webhook's address, whatever type its author gave it.
+    """
+    def show(field: dict, value) -> str:
+        if field["type"] == "bool":
+            return "on" if str(value).lower() in ("true", "1", "yes", "on") else "off"
+        if field["type"] == "select":
+            return next((c["label"] for c in field["choices"] if c["value"] == str(value)), str(value))
+        if field["type"] in ("int", "float", "slider"):
+            try:
+                return f"{float(value):g}"
+            except (TypeError, ValueError):
+                return str(value)
+        return str(value)
+
+    lines = []
+    for field in schema:
+        key = field["key"]
+        if key not in values:
+            continue
+        old, new = show(field, before.get(key, "")), show(field, "" if values[key] is None else values[key])
+        if old != new:
+            shown = field["type"] in ("bool", "select", "int", "float", "slider")
+            lines.append(f"{field.get('label') or key}: {old} → {new}" if shown else field.get("label") or key)
+    return lines
 
 
 @bot_router.get("/api/plugins")
@@ -1203,39 +1385,60 @@ def _withhold_secrets(plugin: dict) -> None:
 
 
 @bot_router.post("/api/plugins/rescan")
-async def rescan_plugins(bot: CurrentBot):
+async def rescan_plugins(bot: CurrentBot, record: Record):
     """Re-scan the plugins directory, e.g. after a plugin was added on disk."""
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/plugins/rescan"))
+    answer = await _call_bot(bot, "POST", "/internal/plugins/rescan")
+    record("Rescanned the plugins folder", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/toggle")
 @allows(MANAGER)
-async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload):
-    return JSONResponse(await _call_bot(
-        bot, "POST", "/internal/plugins/toggle",
-        {"plugin": payload.plugin, "enabled": payload.enabled, "guild": payload.guild},
-    ))
+async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload, record: Record):
+    text = (f"Turned {'on' if payload.enabled else 'off'} {_plugin_name(payload.plugin)}"
+            f"{await _in_server(bot, payload.guild)}")
+    try:
+        answer = await _call_bot(
+            bot, "POST", "/internal/plugins/toggle",
+            {"plugin": payload.plugin, "enabled": payload.enabled, "guild": payload.guild},
+        )
+    except HTTPException as e:
+        # The bot answers with this when the plugin did not start. It is switched
+        # on all the same, and tried again whenever the bot starts.
+        if e.status_code == 500:
+            record(text, ["It did not start"], bot=bot)
+        raise
+    record(text, bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/reload")
-async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload):
+async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload, record: Record):
     """Swap a plugin's code in place, without restarting the bot."""
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/plugins/reload", {"plugin": payload.plugin}))
+    answer = await _call_bot(bot, "POST", "/internal/plugins/reload", {"plugin": payload.plugin})
+    record(f"Reloaded {_plugin_name(payload.plugin)}", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/settings")
 @allows(MANAGER)
-async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload, access: CurrentAccess):
+async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload, access: CurrentAccess,
+                               record: Record):
+    schema, before = await _plugin_settings(bot, payload.plugin, payload.guild)
     if not access.is_owner:
-        plugins = (await _call_bot(bot, "GET", "/internal/plugins", {"guild": payload.guild}))["plugins"]
-        shown = {field["key"] for plugin in plugins if plugin["id"] == payload.plugin
-                 for field in plugin["settings_schema"] if field["type"] != "secret"}
+        shown = {field["key"] for field in schema if field["type"] != "secret"}
         if not shown.issuperset(payload.values):
             raise HTTPException(status_code=403, detail="Only an owner can change this setting.")
-    return JSONResponse(await _call_bot(
+    answer = await _call_bot(
         bot, "POST", "/internal/plugins/settings",
         {"plugin": payload.plugin, "values": payload.values, "guild": payload.guild},
-    ))
+    )
+    changes = _settings_changes(schema, before, payload.values)
+    if changes:
+        record(f"Changed the settings of {_plugin_name(payload.plugin)}{await _in_server(bot, payload.guild)}",
+               changes, bot=bot)
+    return JSONResponse(answer)
+
 
 class SourcePayload(BaseModel):
     name: str
@@ -1266,32 +1469,45 @@ async def plugin_catalog(bot: CurrentBot):
 
 
 @bot_router.post("/api/plugins/sources/add")
-async def add_source(bot: CurrentBot, payload: SourcePayload):
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/add", payload.model_dump()))
+async def add_source(bot: CurrentBot, payload: SourcePayload, record: Record):
+    answer = await _call_bot(bot, "POST", "/internal/sources/add", payload.model_dump())
+    record(f"Added the plugin source {payload.name}", [f"{payload.repo}, branch {payload.branch}"], bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/sources/trust")
-async def trust_source(bot: CurrentBot, payload: SourceTrustPayload):
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/trust", payload.model_dump()))
+async def trust_source(bot: CurrentBot, payload: SourceTrustPayload, record: Record):
+    answer = await _call_bot(bot, "POST", "/internal/sources/trust", payload.model_dump())
+    record(f"{'Trusted' if payload.trusted else 'Stopped trusting'} the plugin source {payload.name}", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/sources/remove")
-async def remove_source(bot: CurrentBot, payload: SourceTrustPayload):
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/remove", {"name": payload.name}))
+async def remove_source(bot: CurrentBot, payload: SourceTrustPayload, record: Record):
+    answer = await _call_bot(bot, "POST", "/internal/sources/remove", {"name": payload.name})
+    record(f"Removed the plugin source {payload.name}", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/install")
-async def install_plugin(bot: CurrentBot, payload: InstallPayload):
+async def install_plugin(bot: CurrentBot, payload: InstallPayload, record: Record):
+    before = _installed(payload.plugin)
     result = await _call_bot(bot, "POST", "/internal/plugins/install", payload.model_dump(), timeout=300.0)
+    after = _installed(payload.plugin)
+    versions = [m.version for m in (before, after) if m]
+    record(f"{'Updated' if before else 'Installed'} {_plugin_name(payload.plugin)}",
+           [f"Version {' → '.join(dict.fromkeys(versions))}"] * bool(versions) + [f"From {payload.source}"], bot=bot)
     await _tell_other_bots(bot, "/internal/plugins/installed-elsewhere", {"plugin": payload.plugin})
     return JSONResponse(result)
 
 
 @bot_router.post("/api/plugins/uninstall")
-async def uninstall_plugin(bot: CurrentBot, payload: PluginActionPayload):
+async def uninstall_plugin(bot: CurrentBot, payload: PluginActionPayload, record: Record):
+    name = _plugin_name(payload.plugin)
     # The files are shared, so every bot has to stop running them first.
     await _tell_other_bots(bot, "/internal/plugins/unload", {"plugin": payload.plugin})
     result = await _call_bot(bot, "POST", "/internal/plugins/uninstall", {"plugin": payload.plugin})
+    record(f"Uninstalled {name}", bot=bot)
     await _tell_other_bots(bot, "/internal/plugins/rescan", {})
     return JSONResponse(result)
 
@@ -1326,16 +1542,21 @@ async def list_servers(bot: CurrentBot, access: CurrentAccess):
 
 
 @bot_router.post("/api/servers/several")
-async def allow_several_servers(bot: CurrentBot, payload: SeveralServersPayload):
+async def allow_several_servers(bot: CurrentBot, payload: SeveralServersPayload, record: Record):
     """Let the bot stay in more than its main server. Off makes it leave them."""
-    return JSONResponse(await _call_bot(
+    answer = await _call_bot(
         bot, "POST", "/internal/servers/several", {"enabled": payload.enabled}, timeout=60.0
-    ))
+    )
+    record("Allowed several servers" if payload.enabled else "Limited the bot to its main server", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.post("/api/servers/leave")
-async def leave_server(bot: CurrentBot, payload: LeaveServerPayload):
-    return JSONResponse(await _call_bot(bot, "POST", "/internal/servers/leave", {"guild": payload.guild}))
+async def leave_server(bot: CurrentBot, payload: LeaveServerPayload, record: Record):
+    name = (await _in_server(bot, payload.guild)).removeprefix(" in ")
+    answer = await _call_bot(bot, "POST", "/internal/servers/leave", {"guild": payload.guild})
+    record(f"Made the bot leave {name}", bot=bot)
+    return JSONResponse(answer)
 
 
 @bot_router.get("/api/plugin-pages")
@@ -1389,7 +1610,8 @@ async def list_plugin_endpoints(bot: CurrentBot):
 @bot_router.api_route("/api/plugin/{plugin_id}/{path:path}",
                methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 @allows(MODERATOR)
-async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, request: Request, access: CurrentAccess):
+async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, request: Request, access: CurrentAccess,
+                               record: Record):
     """Forward to a plugin's own endpoint, behind the dashboard's login.
 
     The body is streamed through untouched so a plugin can accept uploads as
@@ -1418,6 +1640,11 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Bot is not reachable: {e}") from e
 
+    # What the plugin did is only known to the plugin, so this says which of its
+    # actions was used. By convention a GET changes nothing.
+    if request.method != "GET" and response.status_code < 400:
+        record(f"Used {_plugin_name(plugin_id)}", [f"{request.method} /{path}"], bot=bot, repetitive=True)
+
     return Response(
         content=response.content,
         status_code=response.status_code,
@@ -1444,7 +1671,7 @@ async def _backup_call(function, *args):
 
 
 @bot_router.post("/api/backup")
-async def create_backup(bot: CurrentBot, payload: BackupPayload):
+async def create_backup(bot: CurrentBot, payload: BackupPayload, record: Record):
     name = (await get_bot_info(bot))["global_name"]
     handle, path = tempfile.mkstemp(suffix=".doppler-backup")
     os.close(handle)
@@ -1455,6 +1682,7 @@ async def create_backup(bot: CurrentBot, payload: BackupPayload):
         path.unlink(missing_ok=True)
         raise
 
+    record("Downloaded a backup", bot=bot)
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "bot"
     filename = f"{slug}-{datetime.now():%Y-%m-%d-%H%M}.doppler-backup"
     return FileResponse(path, filename=filename, media_type="application/octet-stream",
@@ -1482,15 +1710,17 @@ async def discard_backup(bot: CurrentBot):
 
 
 @bot_router.post("/api/backup/restore")
-async def restore_backup(bot: CurrentBot):
+async def restore_backup(bot: CurrentBot, record: Record):
     """Hand the checked backup to the supervisor, which restarts the bot on it."""
     await _backup_call(backup.confirm, bot.id)
+    record("Restored a backup", bot=bot)
     return JSONResponse({"status": "ok"})
 
 
 @bot_router.post("/api/backup/undo")
-async def undo_restore(bot: CurrentBot):
+async def undo_restore(bot: CurrentBot, record: Record):
     await _backup_call(backup.undo, bot.id)
+    record("Undid the last restore", bot=bot)
     return JSONResponse({"status": "ok"})
 
 # ---------------------------------------------------------------------
@@ -1875,17 +2105,20 @@ async def access_page(request: Request):
 
 @app.post("/auth/request")
 @anyone
-async def request_access(request: Request):
+async def request_access(request: Request, record: Record):
     # Missing for someone who came in as an owner and no longer is one. Signing
     # in again gets it, together with a fresh answer from Discord.
     profile = request.session.get("profile")
     if not profile:
         request.session.clear()
         return RedirectResponse("/auth/login", status_code=303)
+    is_new = staff.find(profile[0]) is None
     try:
         staff.ask(*profile)
     except staff.StaffError as e:
         return RedirectResponse(f"/auth/access?{urlencode({'error_message': str(e)})}", status_code=303)
+    if is_new:
+        record("Asked for access")
     return RedirectResponse("/auth/access", status_code=303)
 
 # ---------------------------------------------------------------------
