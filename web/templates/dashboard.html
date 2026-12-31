@@ -58,6 +58,12 @@
             </div>
         </div>
 
+        <div id="serverPickerBox" hidden class="px-6 py-3 border-b border-[#3f4147]">
+            <label for="serverPicker" class="block text-[10px] font-bold text-gray-400 uppercase mb-1">{{ t.nav.server }}</label>
+            <select id="serverPicker" onchange="selectGuild(this.value)"
+                class="w-full min-h-[2.75rem] lg:min-h-0 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-base lg:text-sm focus:outline-none focus:border-indigo-500 transition"></select>
+        </div>
+
         <nav>
             {{ nav_link('stats', t.tabs.stats) }}
             {{ nav_link('plugins', t.tabs.plugins) }}
@@ -237,7 +243,7 @@
 
             <!-- Category Selector Header -->
             <div
-                class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                class="settings-head bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h2 class="text-xl font-bold text-white flex items-center gap-2">
                         {{ t.settings.title }}
@@ -253,6 +259,9 @@
                     </button>
                     <button type="button" onclick="switchSettingsCategory('Profile')" id="cat-btn-Profile" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab_profile }}
+                    </button>
+                    <button type="button" onclick="switchSettingsCategory('Servers')" id="cat-btn-Servers" class="seg-btn" aria-pressed="false">
+                        {{ t.settings.tab_servers }}
                     </button>
                     <button type="button" onclick="switchSettingsCategory('AI')" id="cat-btn-AI" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab_providers }}
@@ -280,6 +289,7 @@
                         value="{{ settings_main.get('home_guild_id', '') }}"
                         class="w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white focus:outline-none focus:border-indigo-500 transition font-mono">
                     <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.main_settings.description2 }} </p>
+                    <p id="homeGuildLocked" hidden class="text-[11px] text-amber-300 mt-1">{{ t.settings.servers.home_locked }}</p>
                 </div>
 
                 <div class="pt-2">
@@ -362,6 +372,33 @@
                     </div>
                 </fieldset>
             </form>
+
+            <!-- Category: SERVERS. Filled by servers.js. -->
+            <div id="form-settings-Servers"
+                class="settings-form hidden bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
+
+                <h3 class="font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
+                    {{ t.settings.servers.title }}</h3>
+
+                <label class="flex items-center justify-between gap-4 bg-[#1e1f22] p-3 rounded-lg border border-[#3f4147] cursor-pointer">
+                    <span class="min-w-0">
+                        <span class="block text-sm font-semibold text-white">{{ t.settings.servers.several }}</span>
+                        <span class="block text-xs text-gray-400 mt-1">{{ t.settings.servers.several_hint }}</span>
+                    </span>
+                    <input type="checkbox" id="allowSeveral" class="switch" onchange="toggleSeveral(this)">
+                </label>
+
+                <div id="serversList" class="space-y-3">
+                    <p class="text-xs text-gray-400">{{ t.settings.servers.loading }}</p>
+                </div>
+
+                <div id="serversMore" hidden class="space-y-3">
+                    <a id="serverInvite" target="_blank" rel="noopener noreferrer"
+                        class="btn inline-flex items-center bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition text-sm">{{ t.settings.servers.invite }} ↗</a>
+                    <p class="text-xs text-gray-400">{{ t.settings.servers.next }}</p>
+                    <p class="text-xs text-gray-400">{{ t.settings.servers.public }}</p>
+                </div>
+            </div>
 
             <!-- Category: PROVIDERS -->
             <!-- Rendered from /api/providers rather than the template: the
@@ -522,6 +559,7 @@
     <script src="{{ static_url('common.js') }}"></script>
     <script src="{{ static_url('profile.js') }}"></script>
     <script src="{{ static_url('script.js') }}"></script>
+    <script src="{{ static_url('servers.js') }}"></script>
 </body>
 
 </html>

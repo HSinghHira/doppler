@@ -114,7 +114,13 @@ main button:active, dialog button:active { transform: translateY(1px); }
     .switch::before { content: ""; position: absolute; inset: -.625rem -.25rem; }
 }
 
+/* Too many settings tabs for one row, or for the space next to the title. */
+@media (max-width: 1279px) {
+    .settings-head { flex-direction: column !important; align-items: stretch !important; }
+}
+
 @media (max-width: 639px) {
+    .settings-head .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .seg { width: 100%; }
     .seg .seg-btn { flex: 1; padding: .375rem .25rem; }
 }

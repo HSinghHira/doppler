@@ -414,7 +414,7 @@ async def list_bots():
             "username": info["username"],
             "avatar_url": info["avatar_url"],
             "status": "stopped" if not bot.enabled else "online" if online else "offline",
-            "server": stats.get("guild_name"),
+            "server": _server_names(stats),
             "plugins_running": stats.get("plugins_running"),
             "latency_ms": stats.get("latency_ms"),
             "invite_url": _invite_url(client_id) if online and not guild_count else None,
@@ -613,6 +613,14 @@ def _invite_url(client_id: str | None) -> str | None:
         f"{DISCORD_OAUTH_AUTHORIZE_URL}?client_id={client_id}"
         f"&scope=bot+applications.commands&permissions={INVITE_PERMISSIONS}"
     )
+
+
+def _server_names(stats: dict) -> str | None:
+    """The main server, and how many there are besides it."""
+    name, count = stats.get("guild_name"), stats.get("guild_count", 0)
+    if name and count > 1:
+        return f"{name} and {count - 1} more"
+    return name or (f"{count} server{'s' if count > 1 else ''}" if count else None)
 
 
 async def _bot_stats(bot: BotInstance) -> dict | None:
@@ -853,6 +861,17 @@ async def save_settings(bot: CurrentBot, request: Request):
     category = data.get("category", "Main")
     settings = data.get("settings", {})
 
+    # The main server's settings are the plugins' ordinary ones, so with several
+    # servers a change here would give one server the settings of another.
+    if category == "Main" and "home_guild_id" in settings:
+        current = await get_settings_by_category("Main", bot_id=bot.id)
+        if (current.get("multi_server") == "true"
+                and str(settings["home_guild_id"]).strip() != current.get("home_guild_id", "")):
+            raise HTTPException(
+                status_code=409,
+                detail="The main server cannot be changed while the bot may be in several servers.",
+            )
+
     for key, value in settings.items():
         await set_settings(key, str(value), category, bot_id=bot.id)
 
@@ -873,7 +892,7 @@ async def _call_bot(bot: BotInstance, method: str, path: str, payload: dict | No
     try:
         async with httpx.AsyncClient() as client:
             if method == "GET":
-                response = await client.get(f"{bot_api(bot)}{path}", timeout=10.0)
+                response = await client.get(f"{bot_api(bot)}{path}", params=payload, timeout=10.0)
             else:
                 response = await client.post(f"{bot_api(bot)}{path}", json=payload or {}, timeout=timeout)
     except Exception as e:
@@ -951,9 +970,11 @@ async def set_providers(payload: ProviderPayload):
     ))
 
 
+# `guild` is the server a request is about, empty for the main one.
 class PluginTogglePayload(BaseModel):
     plugin: str
     enabled: bool
+    guild: str = ""
 
 
 class PluginActionPayload(BaseModel):
@@ -963,11 +984,12 @@ class PluginActionPayload(BaseModel):
 class PluginSettingsPayload(BaseModel):
     plugin: str
     values: dict
+    guild: str = ""
 
 
 @bot_router.get("/api/plugins")
-async def list_plugins(bot: CurrentBot):
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugins"))
+async def list_plugins(bot: CurrentBot, guild: str = ""):
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugins", {"guild": guild}))
 
 
 @bot_router.post("/api/plugins/rescan")
@@ -980,7 +1002,7 @@ async def rescan_plugins(bot: CurrentBot):
 async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload):
     return JSONResponse(await _call_bot(
         bot, "POST", "/internal/plugins/toggle",
-        {"plugin": payload.plugin, "enabled": payload.enabled},
+        {"plugin": payload.plugin, "enabled": payload.enabled, "guild": payload.guild},
     ))
 
 
@@ -994,7 +1016,7 @@ async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload):
 async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload):
     return JSONResponse(await _call_bot(
         bot, "POST", "/internal/plugins/settings",
-        {"plugin": payload.plugin, "values": payload.values},
+        {"plugin": payload.plugin, "values": payload.values, "guild": payload.guild},
     ))
 
 class SourcePayload(BaseModel):
@@ -1062,14 +1084,42 @@ async def bot_info(bot: CurrentBot):
 
 
 @bot_router.get("/api/guild/options")
-async def guild_options(bot: CurrentBot):
-    """Channels, categories and roles of the home guild, for the pickers."""
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/guild/options"))
+async def guild_options(bot: CurrentBot, guild: str = ""):
+    """Channels, categories and roles of a server, for the pickers."""
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/guild/options", {"guild": guild}))
+
+
+class SeveralServersPayload(BaseModel):
+    enabled: bool
+
+
+class LeaveServerPayload(BaseModel):
+    guild: str
+
+
+@bot_router.get("/api/servers")
+async def list_servers(bot: CurrentBot):
+    data = await _call_bot(bot, "GET", "/internal/servers")
+    client_id = await get_discord_client_id() if bot.is_main else bot.id
+    return JSONResponse({**data, "invite_url": _invite_url(client_id)})
+
+
+@bot_router.post("/api/servers/several")
+async def allow_several_servers(bot: CurrentBot, payload: SeveralServersPayload):
+    """Let the bot stay in more than its main server. Off makes it leave them."""
+    return JSONResponse(await _call_bot(
+        bot, "POST", "/internal/servers/several", {"enabled": payload.enabled}, timeout=60.0
+    ))
+
+
+@bot_router.post("/api/servers/leave")
+async def leave_server(bot: CurrentBot, payload: LeaveServerPayload):
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/servers/leave", {"guild": payload.guild}))
 
 
 @bot_router.get("/api/plugin-pages")
-async def list_plugin_pages(bot: CurrentBot):
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-pages"))
+async def list_plugin_pages(bot: CurrentBot, guild: str = ""):
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-pages", {"guild": guild}))
 
 
 @bot_router.get("/api/plugin-page/{plugin_id}")
@@ -1112,7 +1162,7 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
     url = f"{bot_api(bot)}/internal/plugin/{plugin_id}/{path}"
     headers = {
         k: v for k, v in request.headers.items()
-        if k.lower() in ("content-type", "accept")
+        if k.lower() in ("content-type", "accept", "x-doppler-guild")
     }
 
     try:
@@ -1363,6 +1413,14 @@ async def _diagnostics_report(bot: BotInstance) -> str:
             f"  plugins      {stats.get('plugins_running', '?')} running of {stats.get('plugins_total', '?')}",
         ]
 
+    async def server_list():
+        data = await _call_bot(bot, "GET", "/internal/servers")
+        return [f"  several servers allowed: {'yes' if data['several'] else 'no'}"] + [
+            f"  {s['id']:<20} {'main' if s['is_home'] else '':<5} {s['plugins_on']} plugin(s) on  {s['name']}"
+            for s in data["servers"]
+        ]
+
+    # Settings of the main server; the others' are not in the report.
     async def plugins():
         return _plugin_lines((await _call_bot(bot, "GET", "/internal/plugins")).get("plugins", []))
 
@@ -1394,6 +1452,7 @@ async def _diagnostics_report(bot: BotInstance) -> str:
         return out or ["  none running"]
 
     await section("BOT", bot_state)
+    await section("SERVERS", server_list)
     await section("PLUGINS", plugins)
     await section("AI PROVIDER", providers)
     await section("SIDECAR SERVICES", services)

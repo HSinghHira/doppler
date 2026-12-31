@@ -180,7 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
     loadSystemSettings();
     initStats();
     connectLogsWebSocket();
-    loadPluginPages();
+    serversReady = loadServers();
+    serversReady.then(loadPluginPages);
 });
 
 async function saveSystemSettings(event) {
@@ -237,6 +238,7 @@ function switchSettingsCategory(catName) {
     if (catName === 'AI') loadProviders();
     if (catName === 'Profile') loadProfile();
     if (catName === 'Backup') loadBackupStatus();
+    if (catName === 'Servers') loadServers();
 }
 
 // ---------------------------------------------------------------------
@@ -517,22 +519,26 @@ function renderPluginField(pluginId, field, value) {
 }
 
 
-// The home guild's channels, categories and roles. Fetched once per page: the
+// The selected server's channels, categories and roles. Fetched once for each: the
 // settings forms are rendered synchronously from strings, so this has to be in
 // hand before they are built.
 let guildOptions = null;
 
 async function ensureGuildOptions() {
     if (guildOptions) return guildOptions;
+    const guild = selectedGuild;
+    let options;
     try {
-        const res = await fetch(BOT_BASE + '/api/guild/options');
+        const res = await fetch(BOT_BASE + '/api/guild/options' + guildQuery(guild));
         const data = await res.json();
-        guildOptions = (res.ok && data.status === 'ok')
+        options = (res.ok && data.status === 'ok')
             ? data
             : { channels: [], categories: [], roles: [], unavailable: data.detail || data.message || 'unavailable' };
     } catch (e) {
-        guildOptions = { channels: [], categories: [], roles: [], unavailable: 'Could not reach the bot.' };
+        options = { channels: [], categories: [], roles: [], unavailable: 'Could not reach the bot.' };
     }
+    // Another server may have been selected in the meantime.
+    if (guild === selectedGuild) guildOptions = options;
     return guildOptions;
 }
 
@@ -616,7 +622,13 @@ function togglePluginCard(pluginId) {
 
 function renderPluginCard(plugin) {
     const values = plugin.values || {};
-    const statusText = plugin.running
+    // A server besides the main one has its own switch and settings. The code is
+    // the whole bot's, so reloading and removing it stay with the main server.
+    const elsewhere = Boolean(selectedGuild);
+    const switchedOn = elsewhere ? plugin.active : plugin.enabled;
+    const statusText = elsewhere && (!plugin.active || !plugin.enabled)
+        ? '<span class="text-[10px] text-gray-500 font-semibold">● OFF HERE</span>'
+        : plugin.running
         ? '<span class="text-[10px] text-green-400 font-semibold">● RUNNING</span>'
         : (plugin.enabled
             ? '<span class="text-[10px] text-red-400 font-semibold">● FAILED</span>'
@@ -644,7 +656,7 @@ function renderPluginCard(plugin) {
         : '<span class="w-2"></span>';
 
     // A plugin with nothing to configure shouldn't look clickable.
-    const hint = plugin.running && !fields
+    const hint = plugin.running && !fields && !elsewhere
         ? '<span class="text-[10px] text-gray-600">· no settings</span>'
         : '';
 
@@ -663,6 +675,11 @@ function renderPluginCard(plugin) {
            </div>`
         : '';
 
+    const note = !elsewhere ? ''
+        : !plugin.per_server ? 'Only works in the main server.'
+        : !plugin.enabled ? 'Turned off for the whole bot. Turn it on in the main server first.'
+        : '';
+
     return `
     <div class="bg-[#2b2d31] rounded-lg border border-[#3f4147] shadow-lg">
         <div ${header}>
@@ -679,24 +696,26 @@ function renderPluginCard(plugin) {
                     <p class="text-[10px] text-gray-500 mt-1 font-mono">
                         ${escapeHtml(plugin.id)}${plugin.author ? ' · ' + escapeHtml(plugin.author) : ''} · ${escapeHtml(plugin.installed_from)} ${hint}
                     </p>
+                    ${note ? `<p class="text-[11px] text-amber-300 mt-1">${note}</p>` : ''}
                 </div>
             </div>
             <!-- The controls sit inside the clickable header, so their clicks
                  must not also open or close the card. -->
             <div class="flex items-center justify-end gap-3 shrink-0" onclick="event.stopPropagation()">
-                ${plugin.installed_from !== 'local' ? `
+                ${plugin.installed_from !== 'local' && !elsewhere ? `
                 <button type="button" onclick="uninstallPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="uninstall"
                     title="Remove this plugin's files" aria-label="Uninstall ${escapeHtml(plugin.name)}"
                     class="bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                     🗑
                 </button>` : ''}
-                <button type="button" onclick="reloadPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="reload" title="Reload this plugin's code without restarting the bot"
+                ${elsewhere ? '' : `<button type="button" onclick="reloadPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="reload" title="Reload this plugin's code without restarting the bot"
                     class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
                     ♻️ Reload
-                </button>
-                <input type="checkbox" ${plugin.enabled ? 'checked' : ''} class="switch"
+                </button>`}
+                ${elsewhere && !(plugin.per_server && plugin.enabled) ? '' : `
+                <input type="checkbox" ${switchedOn ? 'checked' : ''} class="switch"
                     data-run="plugin:${plugin.id}" data-act="toggle" aria-label="Enable ${escapeHtml(plugin.name)}"
-                    onchange="togglePlugin('${plugin.id}', this)">
+                    onchange="togglePlugin('${plugin.id}', this)">`}
             </div>
         </div>
         ${error}
@@ -708,17 +727,23 @@ async function loadPlugins() {
     const list = document.getElementById('pluginsList');
     if (!list) return;
 
+    await serversReady;
+    const guild = selectedGuild;
+
     // The settings forms are built from strings in one pass, so the guild's
     // channels have to be in hand before that pass starts.
     await ensureGuildOptions();
 
     try {
-        const plugins = (await api('GET', BOT_BASE + '/api/plugins')).plugins || [];
+        const plugins = (await api('GET', BOT_BASE + '/api/plugins' + guildQuery(guild))).plugins || [];
+        // Another server was selected meanwhile, and its list is on the way.
+        if (guild !== selectedGuild) return;
         list.innerHTML = plugins.length
             ? plugins.map(renderPluginCard).join('')
             : '<p class="text-xs text-gray-400">No plugins installed yet.</p>';
         DopplerUI.restore();
     } catch (e) {
+        if (guild !== selectedGuild) return;
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
     }
 }
@@ -744,8 +769,8 @@ async function changePlugin(action, body) {
 
 function togglePlugin(pluginId, control) {
     const enabled = control.checked;
-    DopplerUI.run(control, () => changePlugin('toggle', { plugin: pluginId, enabled }),
-        { done: `${pluginId} ${enabled ? 'enabled' : 'disabled'}.` });
+    DopplerUI.run(control, () => changePlugin('toggle', { plugin: pluginId, enabled, guild: selectedGuild }),
+        { done: `${pluginId} ${enabled ? 'enabled' : 'disabled'}${selectedGuild ? ` in ${selectedServerName()}` : ''}.` });
 }
 
 function reloadPlugin(pluginId, button) {
@@ -759,8 +784,8 @@ function savePluginSettings(pluginId, button) {
         values[el.dataset.key] = el.dataset.type === 'bool' ? el.checked : el.value;
     });
 
-    DopplerUI.run(button, () => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values }),
-        { busy: 'Saving...', done: 'Settings saved.' });
+    DopplerUI.run(button, () => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values, guild: selectedGuild }),
+        { busy: 'Saving...', done: `Settings saved${selectedGuild ? ` for ${selectedServerName()}` : ''}.` });
 }
 
 // ---------------------------------------------------------------------
@@ -1259,7 +1284,7 @@ function saveProviders(section, button) {
 // Everything it needs goes through postMessage to the shim below, which only
 // ever forwards to that plugin's own endpoints.
 
-const pluginFrames = new Map();   // iframe element -> plugin id
+const pluginFrames = new Map();   // iframe element -> { id: plugin id, guild: server it was opened for }
 
 // Injected ahead of the plugin's own HTML.
 const PLUGIN_PAGE_SHIM = `<script>
@@ -1295,6 +1320,11 @@ const PLUGIN_PAGE_SHIM = `<script>
         // it comes from the host rather than each plugin serving its own copy.
         bot: function () {
             return request({ __doppler: 'bot' });
+        },
+        // The server whose settings the page is showing. Calls to the plugin's
+        // endpoints are already about it.
+        server: function () {
+            return request({ __doppler: 'server' });
         }
     };
 })();
@@ -1302,18 +1332,25 @@ const PLUGIN_PAGE_SHIM = `<script>
 
 window.addEventListener('message', async event => {
     const msg = event.data;
-    if (!msg || (msg.__doppler !== 'call' && msg.__doppler !== 'bot')) return;
+    if (!msg || !['call', 'bot', 'server'].includes(msg.__doppler)) return;
 
     // A sandboxed frame's origin is the string "null", so it proves nothing.
     // Identify the sender by its window instead: that cannot be forged.
-    let pluginId = null;
-    for (const [frame, id] of pluginFrames) {
-        if (frame.contentWindow === event.source) { pluginId = id; break; }
+    let owner = null;
+    for (const [frame, entry] of pluginFrames) {
+        if (frame.contentWindow === event.source) { owner = entry; break; }
     }
-    if (!pluginId) return;
+    if (!owner) return;
 
     const reply = (result, error) =>
         event.source.postMessage({ __doppler: 'reply', id: msg.id, result, error }, '*');
+
+    if (msg.__doppler === 'server') {
+        const server = botServers.find(s => owner.guild ? s.id === owner.guild : s.is_home);
+        if (server) reply({ id: server.id, name: server.name, is_main: server.is_home });
+        else reply(null, 'The bot is not connected to a server yet.');
+        return;
+    }
 
     if (msg.__doppler === 'bot') {
         try {
@@ -1338,9 +1375,12 @@ window.addEventListener('message', async event => {
     try {
         // Confined to this plugin's own endpoints — the frame cannot name
         // another plugin, let alone a dashboard route.
-        const res = await fetch(`${BOT_BASE}/api/plugin/${pluginId}${path}`, {
+        const res = await fetch(`${BOT_BASE}/api/plugin/${owner.id}${path}`, {
             method: (msg.method || 'GET').toUpperCase(),
-            headers: msg.body === undefined ? {} : { 'Content-Type': 'application/json' },
+            headers: {
+                ...(msg.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+                ...(owner.guild ? { 'X-Doppler-Guild': owner.guild } : {}),
+            },
             body: msg.body === undefined ? undefined : JSON.stringify(msg.body),
         });
         const data = await res.json().catch(() => ({}));
@@ -1418,10 +1458,13 @@ let pluginPagesRetry;
 
 async function loadPluginPages() {
     clearTimeout(pluginPagesRetry);
+    const guild = selectedGuild;
     let pages;
     try {
-        pages = (await api('GET', BOT_BASE + '/api/plugin-pages')).pages || [];
+        pages = (await api('GET', BOT_BASE + '/api/plugin-pages' + guildQuery(guild))).pages || [];
+        if (guild !== selectedGuild) return;
     } catch (e) {
+        if (guild !== selectedGuild) return;
         // Usually a bot that is still starting. Its pages appear once it answers.
         pluginPagesRetry = setTimeout(loadPluginPages, 5000);
         return;
@@ -1437,13 +1480,18 @@ async function loadPluginPages() {
     });
 
     pages.forEach(page => {
-        if ($(`tab-plugin-${page.plugin}`)) return;
+        const existing = $(`tab-plugin-${page.plugin}`);
+        if (existing) {
+            setPageAvailable(existing, page);
+            return;
+        }
         const pane = document.createElement('div');
         pane.id = `tab-plugin-${page.plugin}`;
         pane.className = 'tab-content hidden';
         pane.dataset.plugin = page.plugin;
         pane.dataset.title = page.title;
         if (page.ui) pane.dataset.ui = '1';
+        setPageAvailable(pane, page);
         $('content').appendChild(pane);
     });
 
@@ -1457,6 +1505,7 @@ async function loadPluginPages() {
         const link = document.querySelector(`#sidebar a[data-tab="${location.hash.slice(1)}"]`);
         link.setAttribute('aria-current', 'page');
         setGroupOpen(link.closest('.nav-group'), true);
+        openPluginPage(`plugin-${current.dataset.plugin}`);
     } else if (location.hash.startsWith('#plugin-')) {
         openTabFromAddress();
     }
@@ -1486,11 +1535,40 @@ function paneMessage(pane, html) {
     pane.innerHTML = `<div class="m-4 lg:m-0 bg-[#2b2d31] p-6 rounded-lg border border-[#3f4147] text-sm text-gray-300 space-y-4">${html}</div>`;
 }
 
+// What to say instead of the page while a server is selected that the plugin
+// does nothing in; empty when the page can be shown.
+function setPageAvailable(pane, page) {
+    const why = page.active ? ''
+        : page.per_server ? 'off' : 'main-only';
+    if (pane.dataset.why === why) return;
+    pane.dataset.why = why;
+    resetPluginPage(pane);
+}
+
+function resetPluginPage(pane) {
+    pluginFrames.delete(pane.querySelector('iframe'));
+    delete pane.dataset.loaded;
+    pane.replaceChildren();
+}
+
+// After another server is selected. The open page loads again once it is known
+// whether the plugin is on there.
+function resetPluginPages() {
+    document.querySelectorAll('.tab-content[data-plugin]').forEach(resetPluginPage);
+}
+
 // Loaded on first open rather than up front: a page nobody visits should not
 // cost a request, and its scripts should not be running in the background.
 async function openPluginPage(tabName) {
     const pane = $(`tab-${tabName}`);
     if (!pane || pane.dataset.loaded) return;
+    if (pane.dataset.why) {
+        paneMessage(pane, pane.dataset.why === 'off'
+            ? `<p>${escapeHtml(pane.dataset.title)} is off in ${escapeHtml(selectedServerName())}. Turn it on under <a href="#plugins" class="text-indigo-400 hover:underline">Plugins</a>.</p>`
+            : `<p>${escapeHtml(pane.dataset.title)} only works in the main server. Select that one in the menu to open it.</p>`);
+        return;
+    }
+    const guild = selectedGuild;
     pane.dataset.loaded = '1';
     paneMessage(pane, '<p role="status"><span class="dui-busy"></span>Loading the page...</p>');
 
@@ -1501,6 +1579,9 @@ async function openPluginPage(tabName) {
             pane.dataset.ui ? loadSharedUi() : '',
         ]);
 
+        // Another server was selected meanwhile, and the page loads for that one.
+        if (guild !== selectedGuild) return;
+
         const frame = document.createElement('iframe');
         frame.className = 'page-frame';
         frame.title = pane.dataset.title;
@@ -1510,9 +1591,10 @@ async function openPluginPage(tabName) {
         frame.setAttribute('sandbox', 'allow-scripts allow-modals');
         frame.srcdoc = PLUGIN_PAGE_SHIM + shared + data.html;
 
-        pluginFrames.set(frame, pluginId);
+        pluginFrames.set(frame, { id: pluginId, guild });
         pane.replaceChildren(frame);
     } catch (e) {
+        if (guild !== selectedGuild) return;
         delete pane.dataset.loaded;
         paneMessage(pane, `<p class="text-red-400">${escapeHtml(e.message)}</p>
             <button type="button" onclick="openPluginPage('${tabName}')"

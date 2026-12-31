@@ -1,6 +1,6 @@
 # Doppler
 
-**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.3](documentation.md)
+**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.4](documentation.md)
 
 Doppler is a self-hosted, open-source Discord bot with a web dashboard for configuration — no code editing or redeploys needed for day-to-day settings changes.
 
@@ -32,7 +32,7 @@ source out of the box.
 ### The bot
 
 - 🏠 **Several bots, one install** — the home page lists every bot, and adds,
-  starts, stops and removes them. Each has its own server, settings and log; see
+  starts, stops and removes them. Each has its own servers, settings and log; see
   [Running several bots](#running-several-bots).
 - 🎨 **Bot profile** — change a bot's name, picture, banner and description under
   Settings → Profile, with a preview, instead of in the Developer Portal.
@@ -212,7 +212,7 @@ This bounds the damage; it does not make untrusted plugins safe. A plugin's
 Python still runs inside the bot's process. What it buys is that "this plugin
 needs a container" no longer means "this plugin gets root on the host".
 
-**One server per bot.** A bot's settings are global, not per-server, so each bot serves one Discord server; for a second server, [add a second bot](#running-several-bots). A bot auto-locks to the first server it's added to (stored as `home_guild_id` under Settings → Main) and automatically leaves any other server it's invited to, to prevent two servers from silently sharing one config.
+**One server, unless you allow more.** The first server a bot joins becomes its main server (stored as `home_guild_id` under Settings → Main), and it leaves any other. To use it in several, turn on **Settings → Servers → Allow several servers**. A menu then selects the server, and each has its own plugin switches and settings. Plugins start turned off in a new server, and only those made for it can be turned on outside the main one. Dashboard logins are only ever checked against the main server.
 
 ## Requirements
 

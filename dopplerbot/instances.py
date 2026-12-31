@@ -1,9 +1,9 @@
 """Which bots this install runs, and where each one keeps its things.
 
-One process per bot. Settings, plugin state and the home-guild lock are all
-global to a process by design, so running a second bot means running a second
-process with a data directory of its own rather than teaching all of that about
-several bots at once.
+One process per bot. Settings, plugin state and the main server are all global
+to a process by design, so running a second bot means running a second process
+with a data directory of its own rather than teaching all of that about several
+bots at once. One bot in several servers is a different thing: see servers.py.
 
 The **main** bot is the one from first-run setup. It is not in the registry: it
 always exists, keeps the original paths (``savedata/bot.db``, ``logs/``) and

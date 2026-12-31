@@ -38,7 +38,15 @@ import httpx
 from dopplerbot import ai as core_ai
 from dopplerbot.ai import AIError  # re-exported for plugins
 from dopplerbot.instances import CURRENT_BOT_ID
-from dopplerbot.database import SAVEDATA_DIR, get_settings, get_settings_by_category, set_settings
+from dopplerbot import servers
+from dopplerbot.database import (
+    SAVEDATA_DIR,
+    get_guild_settings,
+    get_settings,
+    get_settings_by_category,
+    set_guild_setting,
+    set_settings,
+)
 from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase
@@ -46,6 +54,10 @@ from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec, sidecar_nam
 
 if TYPE_CHECKING:
     from discord.ext import commands
+
+# What someone sees who uses a leftover button or command of a plugin that is
+# switched off in their server.
+OFF_HERE = "This is turned off in this server."
 
 _KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
@@ -93,6 +105,9 @@ class PluginSetting:
     # runtime state a plugin wants to survive a restart (e.g. "lockdown is
     # currently active") rather than something the operator sets.
     hidden: bool = False
+    # One value for the whole bot, even if the plugin has settings per server:
+    # an API key, or the password of a sidecar that all servers use.
+    shared: bool = False
 
     def __post_init__(self):
         if not _KEY_PATTERN.match(self.key):
@@ -141,6 +156,7 @@ class PluginSetting:
             "max": self.max,
             "step": self.step,
             "hidden": self.hidden,
+            "shared": self.shared,
         }
 
 
@@ -149,10 +165,13 @@ class ScopedSettings:
 
     Every read and write goes to the ``settings`` row whose category equals the
     plugin id, and only for keys the plugin declared in ``Plugin.SETTINGS``.
+
+    These are the main server's settings. ``for_guild()`` has those of any other.
     """
 
-    def __init__(self, namespace: str, schema: Sequence[PluginSetting]):
+    def __init__(self, namespace: str, schema: Sequence[PluginSetting], per_server: bool = False):
         self._namespace = namespace
+        self._per_server = per_server
         self._schema = {s.key: s for s in schema}
 
     def _field(self, key: str) -> PluginSetting:
@@ -198,6 +217,73 @@ class ScopedSettings:
             key: setting.coerce(raw.get(key, PluginSetting.serialize(setting.default)))
             for key, setting in self._schema.items()
         }
+
+    def for_guild(self, guild: "discord.abc.Snowflake | int | None") -> "GuildSettings":
+        """The settings of one server, given as a guild or its id.
+
+        For the main server these are the plugin's ordinary settings, and so
+        they are for None, which is what a direct message has for a guild.
+        """
+        if not self._per_server:
+            raise PluginSettingError(
+                f"{self._namespace!r} has one set of settings. "
+                'Add "per_server": true to its plugin.json to have them per server.'
+            )
+        return GuildSettings(self, None if guild is None else int(getattr(guild, "id", guild)))
+
+
+class GuildSettings:
+    """A plugin's settings in one server; see ScopedSettings.for_guild().
+
+    A value that was never set there is the declared default, not what the main
+    server uses: that may be a channel or a role the other server does not have.
+    Settings declared ``shared`` are the same everywhere.
+    """
+
+    def __init__(self, base: ScopedSettings, guild_id: int | None):
+        self._base = base
+        self._guild_id = guild_id
+
+    def _is_base(self, setting: PluginSetting | None = None) -> bool:
+        return (
+            self._guild_id is None
+            or servers.is_home(self._guild_id)
+            or (setting is not None and setting.shared)
+        )
+
+    async def get(self, key: str) -> Any:
+        """Read one setting, already coerced to its declared type."""
+        setting = self._base._field(key)
+        if self._is_base(setting):
+            return await self._base.get(key)
+        stored = await get_guild_settings(self._guild_id, self._base._namespace)
+        return setting.coerce(stored.get(key, PluginSetting.serialize(setting.default)))
+
+    async def set(self, key: str, value: Any):
+        setting = self._base._field(key)
+        if self._is_base(setting):
+            await self._base.set(key, value)
+        else:
+            await set_guild_setting(
+                self._guild_id, key, PluginSetting.serialize(value), self._base._namespace
+            )
+
+    async def all(self) -> dict[str, Any]:
+        """Every declared setting, coerced. Missing ones are their defaults."""
+        values = await self._base.all()
+        if self._is_base():
+            return values
+        stored = await get_guild_settings(self._guild_id, self._base._namespace)
+        return {
+            setting.key: values[setting.key] if setting.shared
+            else setting.coerce(stored.get(setting.key, PluginSetting.serialize(setting.default)))
+            for setting in self._base.schema
+        }
+
+
+# Set by the dashboard on requests to a plugin's endpoints: the server that is
+# selected there. Missing for the main server.
+GUILD_HEADER = "X-Doppler-Guild"
 
 
 # The broker is the only component that talks to Docker. Plugins reach it only
@@ -330,7 +416,7 @@ class PluginContext:
         self.id = manifest.id
         self.bot = bot
         self.log = logging.getLogger(f"plugin.{manifest.id}")
-        self.settings = ScopedSettings(manifest.id, schema)
+        self.settings = ScopedSettings(manifest.id, schema, manifest.per_server)
         self.services = ServiceManager(manifest, self.settings, self.log)
         self.ai = AIAccess(self.log)
         self._db: PluginDatabase | None = None
@@ -373,15 +459,45 @@ class PluginContext:
         """
         return SAVEDATA_DIR
 
-    def has_plugin(self, plugin_id: str) -> bool:
+    def has_plugin(self, plugin_id: str, guild: "discord.abc.Snowflake | int | None" = None) -> bool:
         """Whether this bot uses another plugin, even if it is off right now.
 
         True from the first time the plugin is turned on for this bot until it
         is uninstalled, so it stays true while the plugin is reloading or
         switched off. ``bot.plugins.manifests`` does not answer this: installed
         files are shared, so it also lists what was installed for other bots.
+
+        With a guild, whether it is used in that server. Apart from the main
+        server that means switched on there.
         """
-        return self.bot.plugins.is_used(plugin_id)
+        if not self.bot.plugins.is_used(plugin_id):
+            return False
+        return guild is None or self.bot.plugins.is_active(plugin_id, int(getattr(guild, "id", guild)))
+
+    def active_in(self, guild: "discord.abc.Snowflake | int") -> bool:
+        """Whether this plugin is on in a server.
+
+        Events, commands and persistent views of a server where it is off never
+        reach the plugin. This is for what the bot cannot see: background tasks,
+        and buttons that are not registered with ``add_view``.
+        """
+        return self.bot.plugins.is_active(self.id, int(getattr(guild, "id", guild)))
+
+    @property
+    def guilds(self) -> list[discord.Guild]:
+        """The servers this plugin is on in, the main one first.
+
+        ``bot.guilds`` is only ever the main server, whatever else the bot is in.
+        """
+        return [guild for guild in self.bot.servers if self.active_in(guild)]
+
+    def request_guild(self, request) -> discord.Guild | None:
+        """The server selected in the dashboard, inside an endpoint's handler.
+
+        None while the bot is not connected to it.
+        """
+        selected = request.headers.get(GUILD_HEADER) or servers.home_id()
+        return self.bot.get_guild(int(selected)) if selected else next(iter(self.bot.guilds), None)
 
     def add_endpoint(self, method: str, path: str, handler) -> str:
         """Expose an HTTP endpoint at ``/api/plugin/<id><path>`` on the dashboard.
@@ -412,8 +528,22 @@ class PluginContext:
 
     def add_view(self, view: discord.ui.View):
         """Register a persistent view (timeout=None with explicit custom_ids)."""
+        if self.manifest.per_server:
+            self._ignore_where_off(view)
         self.bot.add_view(view)
         self._views.append(view)
+
+    def _ignore_where_off(self, view: discord.ui.View):
+        """Its buttons stay in the channel after the plugin is switched off there."""
+        allowed = view.interaction_check
+
+        async def interaction_check(interaction: discord.Interaction) -> bool:
+            if interaction.guild_id is not None and not self.active_in(interaction.guild_id):
+                await interaction.response.send_message(OFF_HERE, ephemeral=True)
+                return False
+            return await allowed(interaction)
+
+        view.interaction_check = interaction_check
 
     async def _unregister(self):
         """Undo every registration made through this context."""

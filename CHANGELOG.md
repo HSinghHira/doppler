@@ -11,6 +11,11 @@ much less often than the bot around it.
 - A bot's name, picture, banner and description can be changed under **Settings →
   Profile**, with a preview. Discord limits how often a name can change; that is
   shown next to the name, and the other changes are still saved.
+- A bot can be in several servers, each with its own plugin switches and settings.
+  It is off by default, under Settings → Servers, and then nothing changes: the bot
+  leaves every server but its main one. Plugins start turned off in a new server.
+- Plugin API 2.4: settings per server, for plugins that declare `per_server`. All
+  others keep working unchanged, in the main server only.
 - A home page listing every bot, where bots are added, started, stopped,
   restarted and removed. One install can now run several, each with its own
   server, plugin settings, sidecar containers and log. A bot's dashboard is at
@@ -45,6 +50,8 @@ much less often than the bot around it.
 
 ### Fixed
 
+- A bot invited to its first server while already running only settled there, and
+  registered its commands, after a restart.
 - A plugin that crashed while starting left its commands, listeners, buttons,
   endpoints, background tasks and containers behind, which could also make the
   next attempt fail. All of it is removed now. Its settings and data are kept.
