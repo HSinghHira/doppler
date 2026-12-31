@@ -95,6 +95,11 @@ much less often than the bot around it.
 
 ### Fixed
 
+- Official plugins could not be installed or updated, because they moved to
+  omka-1337/doppler-plugins, into folders that the catalogue names in `path`. New
+  installs now look there, and `path` works for any source. An existing install keeps
+  its own list: if it still names `omka-1337/Doppler-DiscordBot`, add the new address
+  under Plugins → Sources and trust it.
 - A plugin could trust its own source, install other plugins or approve packages by
   asking the broker, which did not check who was asking. Only the dashboard can now.
 - The Trusted switch and the Remove and Install buttons did nothing for a plugin

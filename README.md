@@ -28,9 +28,9 @@ you would call a feature is installed from a source through the dashboard's
 **Plugins → Browse** tab, then enabled, configured and reloaded from **Plugins →
 Installed**. Reloading swaps a plugin's code *without restarting the bot*.
 
-The official plugins live on this repository's
-[`doppler/plugins`](../../tree/doppler/plugins) branch, configured as a trusted
-source out of the box.
+The official plugins live in
+[omka-1337/doppler-plugins](https://github.com/omka-1337/doppler-plugins), configured
+as a trusted source out of the box.
 
 ### The bot
 
@@ -152,7 +152,7 @@ provider keys are no longer part of what you hand over.
 ### Sources and trust
 
 Plugins are installed from *sources* — a GitHub repository and branch holding
-one directory per plugin plus an `index.json` catalogue. There is exactly one
+one directory per plugin plus an `index.json` catalogue that can say where each is. There is exactly one
 place plugins live, `plugins/`, and only the broker writes it. `config/sources.json`
 lists them:
 
@@ -161,8 +161,8 @@ lists them:
   "sources": [
     {
       "name": "doppler-official",
-      "repo": "omka-1337/Doppler-DiscordBot",
-      "branch": "doppler/plugins",
+      "repo": "omka-1337/doppler-plugins",
+      "branch": "main",
       "trusted": true
     }
   ]

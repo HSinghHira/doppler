@@ -30,6 +30,7 @@ class FakeGitHub:
     """Stands in for aiohttp.ClientSession, and counts what is asked."""
 
     body = b""
+    index = None  # for index.json, if not body
     asked = 0
 
     async def __aenter__(self):
@@ -40,7 +41,8 @@ class FakeGitHub:
 
     def get(self, url, **_):
         type(self).asked += 1
-        response = mock.MagicMock(status=200, text=mock.AsyncMock(return_value=self.body.decode("latin-1")))
+        text = json.dumps(self.index) if self.index else self.body.decode("latin-1")
+        response = mock.MagicMock(status=200, text=mock.AsyncMock(return_value=text))
 
         async def chunks(_size):
             yield self.body
@@ -87,6 +89,7 @@ class SourceTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         FakeGitHub.asked = 0
+        FakeGitHub.index = None
         for patch in (
             mock.patch.object(sources, "CONFIG_DIR", root),
             mock.patch.object(sources, "SOURCES_FILE", root / "sources.json"),
@@ -99,11 +102,12 @@ class SourceTest(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patch.stop)
         sources.save_sources([SOURCE])
 
-    def offer(self, plugin: dict):
+    def offer(self, plugin: dict, folder: str = "tickets", entry: dict | None = None):
+        FakeGitHub.index = {"plugins": ["nonsense", entry or {"id": "tickets"}]}
         raw = io.BytesIO()
         with tarfile.open(fileobj=raw, mode="w:gz") as tar:
             data = json.dumps(plugin).encode()
-            info = tarfile.TarInfo("plugins-main/tickets/plugin.json")
+            info = tarfile.TarInfo(f"plugins-main/{folder}/plugin.json")
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
         FakeGitHub.body = raw.getvalue()
@@ -121,6 +125,17 @@ class SourceTest(unittest.IsolatedAsyncioTestCase):
 
         self.offer(manifest(version="2.0"))
         self.assertEqual((await sources.install("mine", "tickets"))["version"], "2.0")
+
+    async def test_a_plugin_in_a_folder(self):
+        self.offer(manifest(), "mine/plugins/tickets", {"id": "tickets", "path": "mine/plugins/tickets"})
+        await sources.install("mine", "tickets")
+        self.assertTrue((sources.INSTALLED_ROOT / "tickets" / "plugin.json").is_file())
+
+        for bad in ("../tickets", "/tickets", "mine//tickets", "mine/./tickets", 5):
+            self.offer(manifest(version="2.0"), "tickets", {"id": "tickets", "path": bad})
+            with self.assertRaises(sources.SourceError):
+                await sources.install("mine", "tickets")
+        self.assertEqual(sources.load_installed()["tickets"]["version"], "1.0")
 
     async def test_the_catalogue(self):
         sources.save_installed({"tickets": {"source": "mine", "version": "1.0"}})

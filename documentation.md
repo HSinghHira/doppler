@@ -799,6 +799,9 @@ my_plugin/
 }
 ```
 
+A plugin's folder can also be somewhere else in the repository. Say where with
+`"path": "folder/my_plugin"` in its `index.json` entry.
+
 ### Updates
 
 When `index.json` offers a newer `version` than the one installed from that source,
