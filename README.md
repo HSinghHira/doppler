@@ -224,6 +224,7 @@ needs a container" no longer means "this plugin gets root on the host".
 - The OAuth2 **Client Secret** from the same application, and each address you open the dashboard from registered under **OAuth2 → Redirects**. Both are needed to finish first-run setup.
 - Optional, depending on which plugins you install:
   - An API key for whichever AI provider you pick: [Gemini](https://aistudio.google.com/apikey), [DeepSeek](https://platform.deepseek.com/api_keys), or [OpenAI](https://platform.openai.com/api-keys). AI chat needs one; translation can use it instead of the keyless backend.
+  - For plugins that show who is online: the **Presence Intent** privileged intent, and then **Settings → Main Settings → See online status and activity**. It is off by default, and without the intent the bot starts without it
   - For **Server Protect**: the **Server Members Intent** privileged intent (needed to detect joins at all)
 
 ## Quick start (Docker)

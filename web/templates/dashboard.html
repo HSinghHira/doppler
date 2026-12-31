@@ -293,29 +293,51 @@
             </div>
 
             <!-- Category: MAIN SETTINGS -->
-            <form id="form-settings-Main" onsubmit="saveSettings(event, 'Main')"
-                class="settings-form bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
-                <h3
-                    class="text-md font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
-                    {{ t.settings.main_settings.title }} </h3>
+            <div id="form-settings-Main" class="settings-form space-y-6">
+                <form onsubmit="saveSettings(event, 'Main')"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <h3
+                        class="text-md font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
+                        {{ t.settings.main_settings.title }} </h3>
 
-                <div>
-                    <label for="set_home_guild_id" class="block text-xs font-bold text-gray-400 uppercase mb-1"> {{
-                        t.settings.main_settings.sub_title2 }} </label>
-                    <input type="text" name="home_guild_id" id="set_home_guild_id"
-                        value="{{ settings_main.get('home_guild_id', '') }}"
-                        class="w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white focus:outline-none focus:border-indigo-500 transition font-mono">
-                    <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.main_settings.description2 }} </p>
-                    <p id="homeGuildLocked" hidden class="text-[11px] text-amber-300 mt-1">{{ t.settings.servers.home_locked }}</p>
-                </div>
+                    <div>
+                        <label for="set_home_guild_id" class="block text-xs font-bold text-gray-400 uppercase mb-1"> {{
+                            t.settings.main_settings.sub_title2 }} </label>
+                        <input type="text" name="home_guild_id" id="set_home_guild_id"
+                            value="{{ settings_main.get('home_guild_id', '') }}"
+                            class="w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white focus:outline-none focus:border-indigo-500 transition font-mono">
+                        <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.main_settings.description2 }} </p>
+                        <p id="homeGuildLocked" hidden class="text-[11px] text-amber-300 mt-1">{{ t.settings.servers.home_locked }}</p>
+                    </div>
 
-                <div class="pt-2">
-                    <button type="submit"
-                        class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm flex items-center gap-2">
-                        {{ t.settings.main_settings.save }}
-                    </button>
-                </div>
-            </form>
+                    <div class="pt-2">
+                        <button type="submit"
+                            class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm flex items-center gap-2">
+                            {{ t.settings.main_settings.save }}
+                        </button>
+                    </div>
+                </form>
+
+                <!-- Filled from /api/presence; see presence.js. -->
+                <section aria-labelledby="presenceTitle"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <h3 id="presenceTitle" class="font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
+                        {{ t.settings.presence.title }}</h3>
+                    <label class="flex items-center justify-between gap-4 bg-[#1e1f22] p-3 rounded-lg border border-[#3f4147] cursor-pointer">
+                        <span class="min-w-0">
+                            <span class="block text-sm font-semibold text-white">{{ t.settings.presence.switch }}</span>
+                            <span class="block text-xs text-gray-400 mt-1">{{ t.settings.presence.hint }}</span>
+                        </span>
+                        <input type="checkbox" id="presenceSwitch" class="switch" data-run="presence" disabled onchange="togglePresence(this)">
+                    </label>
+                    <p id="presenceStatus" role="status" class="text-xs text-gray-400"></p>
+                    <button type="button" id="presenceRetry" hidden data-run="presence" onclick="switchPresence(this, true)"
+                        class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs">{{ t.settings.presence.retry }}</button>
+                    <p class="text-xs text-gray-400">{{ t.settings.presence.portal }}
+                        <a id="presencePortal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer"
+                            class="text-indigo-400 hover:text-indigo-300 hover:underline font-semibold">{{ t.settings.presence.portal_link }} ↗</a></p>
+                </section>
+            </div>
 
             <!-- Category: PROFILE -->
             <!-- Filled from /api/profile when it is opened; see profile.js. -->
@@ -575,7 +597,8 @@
 
     <script src="{{ static_url('feedback.js') }}"></script>
     <script src="{{ static_url('common.js') }}"></script>
-    {% if is_owner %}<script src="{{ static_url('profile.js') }}"></script>{% endif %}
+    {% if is_owner %}<script src="{{ static_url('profile.js') }}"></script>
+    <script src="{{ static_url('presence.js') }}"></script>{% endif %}
     <script src="{{ static_url('script.js') }}"></script>
     <script src="{{ static_url('servers.js') }}"></script>
 </body>

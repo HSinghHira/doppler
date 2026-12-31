@@ -29,6 +29,12 @@ much less often than the bot around it.
   have to be updated to use them; all others keep working unchanged.
 - Images up to 10 MB can be uploaded to a plugin; before, the limit was 1 MB for
   the whole request. `doppler.call` in a plugin page can send a file as it is.
+- A switch under Settings → Main Settings lets a bot and its plugins see members'
+  online status and activity. It is off by default and also needs the Presence Intent
+  in Discord's Developer Portal. That is checked first, so it cannot keep the bot
+  offline.
+- Plugin API 2.6: `ctx.can_see_presence` tells a plugin whether that switch is on. All
+  others keep working unchanged.
 - Plugin API 2.5: `ctx.request_user()` tells a plugin's endpoint who is signed in,
   and `doppler.user()` tells its page, so an action can show a name instead of
   "Dashboard". Plugins have to be updated to use it; all others keep working

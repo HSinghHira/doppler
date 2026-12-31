@@ -6,11 +6,13 @@ import os
 import logging
 import math
 import mimetypes
+import signal
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
 from dopplerbot import __version__
+from dopplerbot import presence
 from dopplerbot import servers
 from dopplerbot.instances import MAIN_PORT
 from dopplerbot import logs as bot_logs
@@ -50,6 +52,7 @@ intents.guilds = True
 # Privileged; must also be enabled in the Discord Developer Portal. Required for
 # on_member_join, which Server Protect uses to post the verify prompt.
 intents.members = True
+# The third privileged one, presences, is optional; main() adds it. See presence.py.
 
 # Resolved at startup rather than at import: the token may not exist yet on a
 # fresh install, and the dashboard's first-run setup writes it while this
@@ -234,6 +237,47 @@ async def handle_leave_server(request):
     except discord.HTTPException as e:
         return web.json_response({"status": "error", "message": f"Discord refused: {e}"}, status=502)
     return web.json_response({"status": "ok"})
+
+# ---------------------------------------------------------------------
+
+# MEMBERS' ONLINE STATUS
+def restart_soon() -> None:
+    """Stop as if asked to by the supervisor, which then starts the bot again."""
+    # Later, so that the request asking for it still gets its answer.
+    asyncio.get_running_loop().call_later(0.5, signal.raise_signal, signal.SIGINT)
+
+
+async def handle_presence(request):
+    return web.json_response({
+        "status": "ok",
+        "enabled": await presence.is_switched_on(),
+        # Not the same while Discord does not allow it.
+        "active": bot.intents.presences,
+        "ready": bot.is_ready(),
+    })
+
+
+async def handle_switch_presence(request):
+    enabled = bool((await request.json()).get("enabled"))
+    if enabled:
+        allowed = await presence.is_allowed(await resolve_token())
+        if allowed is None:
+            return web.json_response(
+                {"status": "error", "message": "Could not check this with Discord. Try again in a moment."},
+                status=502,
+            )
+        if not allowed:
+            return web.json_response({
+                "status": "error",
+                "message": "Discord does not allow this yet. Turn on Presence Intent on the bot's page in "
+                           "the Developer Portal, save it there, then try again.",
+            }, status=409)
+    await presence.switch(enabled)
+    restarting = enabled != bot.intents.presences
+    if restarting:
+        logging.info("Restarting to switch online status %s.", "on" if enabled else "off")
+        restart_soon()
+    return web.json_response({"status": "ok", "restarting": restarting})
 
 # ---------------------------------------------------------------------
 
@@ -571,6 +615,8 @@ async def start_internal_api():
     app.router.add_get("/internal/servers", handle_servers)
     app.router.add_post("/internal/servers/several", handle_allow_several)
     app.router.add_post("/internal/servers/leave", handle_leave_server)
+    app.router.add_get("/internal/presence", handle_presence)
+    app.router.add_post("/internal/presence", handle_switch_presence)
     app.router.add_post("/internal/check-admin", handle_check_admin)
     app.router.add_get("/internal/plugins", handle_list_plugins)
     app.router.add_post("/internal/plugins/rescan", handle_rescan_plugins)
@@ -839,6 +885,10 @@ async def main():
                 "this container will pick it up on its next restart."
             )
             return
+
+        # The bot keeps this very object, and reads it when it connects. Before the
+        # plugins, so that they can tell in setup().
+        intents.presences = await presence.should_ask_for(token)
 
         async with bot:
             await bot.plugins.load_all()

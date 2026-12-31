@@ -182,6 +182,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initNav();
     openTabFromAddress();
     if (IS_OWNER) loadSystemSettings();
+    if (IS_OWNER) loadPresence();
     initStats();
     connectLogsWebSocket();
     serversReady = loadServers();
@@ -243,6 +244,7 @@ function switchSettingsCategory(catName) {
     if (catName === 'Profile') loadProfile();
     if (catName === 'Backup') loadBackupStatus();
     if (catName === 'Servers') loadServers();
+    if (catName === 'Main') loadPresence();
 }
 
 // ---------------------------------------------------------------------

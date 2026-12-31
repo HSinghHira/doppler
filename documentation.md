@@ -116,7 +116,7 @@ without importing its Python.
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.5. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.6. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
@@ -127,6 +127,7 @@ does not have, so a plugin asking for 2.2 is refused.
 | Version | Added |
 | --- | --- |
 | 2.6 | Settings: `channels`, `categories`, `roles`, `color` and `image` types, and `section`. Uploads up to 15 MB, and files in `doppler.call()` |
+| 2.6 | Members' online status and activity: `ctx.can_see_presence` |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
@@ -369,6 +370,24 @@ server, that means switched on there.
 if self.ctx.has_plugin("verifier"):
     ...  # leave unverified members alone
 ```
+
+### `ctx.can_see_presence`
+
+*Since plugin API 2.6.* Whether the bot sees who is online and what they are doing.
+That is off unless the operator turns on **Settings → Main Settings → See online
+status and activity**, and Discord allows it. While it is off nothing fails: every
+member looks offline with no activities, and `on_presence_update` is never called.
+So check before relying on it, and say what is missing:
+
+```python
+if not self.ctx.can_see_presence:
+    return {"error": "Turn on online status for this bot under Settings."}
+online = [m for m in guild.members if m.status is not discord.Status.offline]
+```
+
+It does not change while your plugin runs, because the bot restarts for it. Discord
+sends a presence update for every change of every member, so keep the listener short,
+and store no more of it than your plugin needs.
 
 ### `ctx.bot` · `ctx.log` · `ctx.manifest`
 
