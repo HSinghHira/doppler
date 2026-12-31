@@ -15,10 +15,12 @@ services:
       - LAVALINK_URI=${LAVALINK_URI:-}
       - YOUTUBE_OAUTH_REFRESH_TOKEN=${YOUTUBE_OAUTH_REFRESH_TOKEN:-}
     volumes:
-      - .:/app
-      # .env is mounted over with an empty file: the project bind mount would
-      # otherwise hand every secret in it to any installed plugin.
-      - /dev/null:/app/.env:ro
+      # Never the project directory itself. It holds .env and secrets/, and code
+      # that runs elsewhere: a plugin that could change the dashboard, this file
+      # or a git hook could use them to read the AI keys.
+      - ./dopplerbot:/app/dopplerbot:ro
+      - ./savedata:/app/savedata
+      - ./logs:/app/logs
       # The two directories that decide what is trusted and what gets loaded.
       # Only the broker may write them.
       - ./config:/app/config:ro
@@ -41,6 +43,10 @@ services:
       - "8000:8000"
     volumes:
       - .:/app
+    tmpfs:
+      # Covers secrets/ with an empty directory. The dashboard reads files that
+      # plugins can write, so it must not have the AI keys to give away.
+      - /app/secrets
     depends_on:
       - bot
 
@@ -72,8 +78,7 @@ services:
       - ./config:/config
       - ./plugins:/plugins
       - ./packages:/packages
-      # Provider API keys. Mounted here and nowhere else -- in particular not
-      # in the bot, so plugin code cannot read them.
+      # Provider API keys. No other container can see them.
       - ./secrets:/secrets
     expose:
       - "8002"
