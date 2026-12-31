@@ -537,6 +537,11 @@ async def handle_set_provider(request):
     return web.json_response({"status": "ok", "providers": secret_store.describe()})
 
 
+def _error_text(error: Exception, api_key: str) -> str:
+    """What went wrong, for the caller, who may be a plugin: never with the key."""
+    return str(error).replace(api_key.strip() or api_key, "[key]")
+
+
 async def handle_ai_complete(request):
     data = await request.json()
     system_prompt = data.get("system_prompt", "")
@@ -559,9 +564,10 @@ async def handle_ai_complete(request):
     try:
         text = await provider.generate_reply(system_prompt, prompt, api_key, model)
     except Exception as e:
-        log.error("%s request failed: %s", provider_name, e)
+        reason = _error_text(e, api_key)
+        log.error("%s request failed: %s", provider_name, reason)
         return web.json_response(
-            {"status": "error", "message": f"{provider_name} request failed: {e}"}, status=502
+            {"status": "error", "message": f"{provider_name} request failed: {reason}"}, status=502
         )
 
     return web.json_response({"status": "ok", "text": text or ""})
@@ -591,9 +597,10 @@ async def handle_ai_models(request):
     try:
         models = await provider.list_models(api_key)
     except Exception as e:
-        log.error("Could not list %s models: %s", provider_name, e)
+        reason = _error_text(e, api_key)
+        log.error("Could not list %s models: %s", provider_name, reason)
         return web.json_response(
-            {"status": "error", "message": f"{provider_name} would not list its models: {e}"},
+            {"status": "error", "message": f"{provider_name} would not list its models: {reason}"},
             status=502,
         )
 

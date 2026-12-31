@@ -95,6 +95,15 @@ much less often than the bot around it.
 
 ### Fixed
 
+- Plugins could read the AI keys, because the bot container was given the whole
+  project folder, `secrets/` included. They could also change the dashboard's code and
+  other files that run outside the bot. The bot now only gets its own code and the
+  plugins, read-only, and `savedata/` and `logs/`. `make update` applies this; keys and
+  settings stay as they are. If you have run a plugin you do not trust, replace your AI
+  keys and the Discord client secret. A plugin that kept files outside `ctx.data_dir`
+  and `ctx.savedata_dir` loses them when the container is recreated.
+- A failed request for Gemini's list of models put the key in the error message and
+  in the broker's log.
 - A bot invited to its first server while already running only settled there, and
   registered its commands, after a restart.
 - A plugin that crashed while starting left its commands, listeners, buttons,

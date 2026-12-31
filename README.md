@@ -121,8 +121,11 @@ pasted into more than one place, and switching model is one change rather than
 one per plugin. Translation is the translator plugin's own business: keyless by default, and
 switchable to the same AI provider from the plugin's settings.
 
-They are held by the **broker**, in a `secrets/` volume that is not mounted into
-the bot container at all, and the broker never hands a value back. A plugin asks
+They are held by the **broker**, in a `secrets/` volume that no other container
+can see, and the broker never hands a value back. The bot container is not given
+the project folder either, only its own code and the plugins (read-only) and
+`savedata/` and `logs/`, so a plugin cannot get at the keys by changing the
+dashboard's code or anything else that runs outside the bot. A plugin asks
 for the result:
 
 ```python

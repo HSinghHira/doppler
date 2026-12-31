@@ -19,8 +19,12 @@ MAX_LOG_FILES = 25
 
 
 def all_logs(bot_id: str = CURRENT_BOT_ID) -> list[Path]:
-    """Every log file of one bot, newest first."""
-    return sorted(log_dir(bot_id).glob(_PATTERN), reverse=True)
+    """Every log file of one bot, newest first.
+
+    Not links: plugins can write here, and the dashboard would follow one to a
+    file that only the dashboard can read, such as .env.
+    """
+    return sorted((p for p in log_dir(bot_id).glob(_PATTERN) if not p.is_symlink()), reverse=True)
 
 
 def current_log(bot_id: str = CURRENT_BOT_ID) -> Path | None:

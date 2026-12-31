@@ -834,6 +834,9 @@ actually exists.
 - Sidecars are refused to plugins from untrusted sources.
 - The AI provider's key is held outside this process; you get generated text,
   never the credential.
+- Of the project folder, the bot container only has its own code, `config/`,
+  `plugins/` and `packages/`, all read-only, and `savedata/` and `logs/`. Keep files
+  in `ctx.data_dir`: what is written anywhere else is lost with the container.
 - The dashboard's session secret and OAuth client secret are not in the bot
   container.
 
