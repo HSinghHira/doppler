@@ -49,6 +49,7 @@ from dopplerbot.database import (
     set_settings,
 )
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import drawing  # noqa: F401  re-exported for plugins
 from dopplerbot.plugins import images
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase

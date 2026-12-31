@@ -21,6 +21,7 @@ from dopplerbot import logs as bot_logs
 from dopplerbot.database import init_db, get_settings, close_db
 from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import packages
 from dopplerbot.plugins import public as public_pages
 from dopplerbot.plugins import trust as plugin_trust
 from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE, SettingType
@@ -493,15 +494,28 @@ async def handle_install_plugin(request):
         "version": manifest.version if manifest else None,
         "running": plugin_id in bot.plugins.loaded,
         "error": bot.plugins.errors.get(plugin_id),
+        "packages_needed": packages.needed(manifest) if manifest else [],
     })
 
 
 # The plugins folder is shared, so a change made through one bot reaches the
-# others too. The dashboard tells them with these two.
+# others too. The dashboard tells them with these.
 async def handle_plugin_installed_elsewhere(request):
     await bot.plugins.adopt_shared_install((await request.json()).get("plugin"))
     schedule_sync()
     return web.json_response({"status": "ok"})
+
+
+async def handle_plugin_packages_changed(request):
+    plugin_id = (await request.json()).get("plugin")
+    restart_needed = await bot.plugins.packages_changed(plugin_id)
+    schedule_sync()
+    return web.json_response({
+        "status": "ok",
+        "running": plugin_id in bot.plugins.loaded,
+        "error": bot.plugins.errors.get(plugin_id),
+        "restart_needed": restart_needed,
+    })
 
 
 async def handle_unload_plugin(request):
@@ -725,6 +739,7 @@ async def start_internal_api():
     app.router.add_post("/internal/plugins/install", handle_install_plugin)
     app.router.add_post("/internal/plugins/uninstall", handle_uninstall_plugin)
     app.router.add_post("/internal/plugins/installed-elsewhere", handle_plugin_installed_elsewhere)
+    app.router.add_post("/internal/plugins/packages-changed", handle_plugin_packages_changed)
     app.router.add_post("/internal/plugins/unload", handle_unload_plugin)
     app.router.add_get("/internal/plugin-endpoints", handle_list_plugin_endpoints)
     app.router.add_get("/internal/guild/options", handle_guild_options)

@@ -23,6 +23,8 @@ services:
       # Only the broker may write them.
       - ./config:/app/config:ro
       - ./plugins:/app/plugins:ro
+      # Python packages approved for plugins. Also only written by the broker.
+      - ./packages:/app/packages:ro
     depends_on:
       - broker
 
@@ -69,6 +71,7 @@ services:
       # The writable side of the two directories the bot only reads.
       - ./config:/config
       - ./plugins:/plugins
+      - ./packages:/packages
       # Provider API keys. Mounted here and nowhere else -- in particular not
       # in the bot, so plugin code cannot read them.
       - ./secrets:/secrets

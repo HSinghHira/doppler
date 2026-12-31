@@ -111,7 +111,9 @@ CRASHING = """
 """
 
 
-class LifecycleTest(unittest.IsolatedAsyncioTestCase):
+class PluginTest(unittest.IsolatedAsyncioTestCase):
+    """The loader over an empty plugins folder; install() puts something in it."""
+
     async def asyncSetUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -138,8 +140,6 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
         async def taken(interaction):
             pass
 
-        self.before = self.registered()
-
     async def asyncTearDown(self):
         await self.registry.unload_all()
         await database.close_db()
@@ -152,6 +152,12 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
             {"id": plugin_id, "name": plugin_id, "version": "1", "api_version": "2.1", **fields}
         ))
         self.registry.discover()
+
+
+class LifecycleTest(PluginTest):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.before = self.registered()
 
     def registered(self) -> dict:
         return {

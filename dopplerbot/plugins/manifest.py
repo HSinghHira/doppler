@@ -100,9 +100,9 @@ class PluginManifest:
     icon: str = "🧩"
     entrypoint: str = "plugin.py"
     homepage: str = ""
-    # pip requirements the plugin needs. Declared for the dashboard to show;
-    # nothing is installed automatically -- pulling arbitrary packages on a
-    # user's behalf is the operator's decision, not the plugin's.
+    # pip requirements the plugin needs. Nothing is installed automatically --
+    # pulling arbitrary packages on a user's behalf is the operator's decision,
+    # not the plugin's. They approve it in the dashboard; see packages.py.
     requirements: list[str] = field(default_factory=list)
     # Sidecar containers this plugin needs; see ServiceSpec.
     services: list[ServiceSpec] = field(default_factory=list)
@@ -122,6 +122,10 @@ class PluginManifest:
     @property
     def module_name(self) -> str:
         return f"{PLUGIN_PACKAGE}.{self.id}"
+
+    def targets_api(self, major: int, minor: int) -> bool:
+        """Whether the plugin was written for this version of the API or a later one."""
+        return tuple(int(p) for p in self.api_version.split(".")[:2]) >= (major, minor)
 
     def to_dict(self) -> dict:
         """Serialisable form, for the dashboard and for catalog indexes."""

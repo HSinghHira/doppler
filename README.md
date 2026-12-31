@@ -173,7 +173,7 @@ currently-trusted source qualifies — a directory dropped into `plugins/` by ha
 still loads and runs, but gets no containers, because there is no record of
 where it came from.
 
-`config/` and `plugins/` are mounted **read-only into the bot container** and
+`config/`, `plugins/` and `packages/` are mounted **read-only into the bot container** and
 writable only in the broker. That is what makes the flag mean anything: plugin
 code runs inside the bot's process, so if it could write `sources.json` it
 could mark its own source trusted, and if it could write `plugins/` it could
