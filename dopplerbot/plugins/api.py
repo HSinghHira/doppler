@@ -214,7 +214,7 @@ class ServiceUnavailable(Exception):
 class ServiceManager:
     """A plugin's view of its declared sidecar containers."""
 
-    def __init__(self, manifest: PluginManifest, settings: "ScopedSettings", log: logging.Logger):
+    def __init__(self, manifest: PluginManifest, settings: "ScopedSettings | None", log: logging.Logger):
         self._manifest = manifest
         self._settings = settings
         self._log = log
@@ -342,7 +342,10 @@ class PluginContext:
 
     @property
     def data_dir(self) -> Path:
-        """A private directory for this plugin's files, created on first use."""
+        """A private directory for this plugin's files, created on first use.
+
+        Private to this bot as well: every bot running the plugin has its own.
+        """
         path = SAVEDATA_DIR / "plugins" / self.id
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -359,13 +362,26 @@ class PluginContext:
 
     @property
     def savedata_dir(self) -> Path:
-        """The bot's shared data directory.
+        """This bot's data directory, which all of its plugins share.
+
+        For the main bot that is the root of ``savedata/``, so the other bots'
+        directories are inside it, under ``bots/``. Do not walk it.
 
         Only for data a plugin has to share with the dashboard -- the embed
         plugin reads the templates the panel's builder writes, for instance.
         Anything private to the plugin belongs in ``data_dir``.
         """
         return SAVEDATA_DIR
+
+    def has_plugin(self, plugin_id: str) -> bool:
+        """Whether this bot uses another plugin, even if it is off right now.
+
+        True from the first time the plugin is turned on for this bot until it
+        is uninstalled, so it stays true while the plugin is reloading or
+        switched off. ``bot.plugins.manifests`` does not answer this: installed
+        files are shared, so it also lists what was installed for other bots.
+        """
+        return self.bot.plugins.is_used(plugin_id)
 
     def add_endpoint(self, method: str, path: str, handler) -> str:
         """Expose an HTTP endpoint at ``/api/plugin/<id><path>`` on the dashboard.
@@ -407,8 +423,9 @@ class PluginContext:
             self._endpoints.clear()
 
         if self._db is not None:
+            # Kept, because closing is not final: code still holding on to the
+            # database can open it again, and a second call here closes that.
             await self._db.close()
-            self._db = None
 
         for cog_name in reversed(self._cogs):
             try:
@@ -453,7 +470,11 @@ class Plugin:
         self.settings = ctx.settings
 
     async def setup(self):
-        """Called when the plugin is enabled. Register cogs and views here."""
+        """Called when the plugin is enabled. Register cogs and views here.
+
+        If this raises, everything registered so far is removed and every task
+        started here is cancelled. teardown() is not called.
+        """
 
     async def teardown(self):
         """Called when the plugin is disabled or reloaded.
