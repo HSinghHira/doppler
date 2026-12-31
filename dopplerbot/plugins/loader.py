@@ -31,7 +31,14 @@ from pathlib import Path
 
 from dopplerbot import instances, servers
 from dopplerbot.database import get_settings_by_category, set_settings
-from dopplerbot.plugins.api import Plugin, PluginContext, ServiceManager, ServiceUnavailable, SettingType
+from dopplerbot.plugins.api import (
+    ID_LIST_TYPES,
+    Plugin,
+    PluginContext,
+    ServiceManager,
+    ServiceUnavailable,
+    SettingType,
+)
 from dopplerbot.plugins.manifest import (
     PLUGIN_PACKAGE,
     PluginManifest,
@@ -138,7 +145,17 @@ _ID_TYPES = (SettingType.CHANNEL, SettingType.CATEGORY, SettingType.ROLE)
 
 def _for_the_panel(values: dict, schema) -> dict:
     """The values of the settings in the schema, as the panel needs them."""
-    return {s.key: str(values[s.key]) if s.type in _ID_TYPES else values[s.key] for s in schema}
+    def shown(setting):
+        value = values[setting.key]
+        if setting.type in _ID_TYPES:
+            return str(value)
+        if setting.type in ID_LIST_TYPES:
+            return [str(i) for i in value]
+        if setting.type is SettingType.IMAGE:
+            return value.name if value else ""
+        return value
+
+    return {s.key: shown(s) for s in schema}
 
 
 class StartupTasks:

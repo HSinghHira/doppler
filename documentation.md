@@ -4,7 +4,7 @@ Reference for writing a Doppler plugin. This file is the reference itself: a
 running dashboard renders it at `/docs/plugins`, with the API version that
 install actually implements shown in the header.
 
-**Plugin API 2.4**
+**Plugin API 2.6**
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -126,6 +126,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.6 | Settings: `channels`, `categories`, `roles`, `color` and `image` types, and `section`. Uploads up to 15 MB, and files in `doppler.call()` |
 | 2.6 | Members' online status and activity: `ctx.can_see_presence` |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
@@ -192,6 +193,7 @@ PluginSetting(
     min=0, max=100, step=1,       # numeric types
     hidden=False,                 # persisted, but not shown in the panel
     shared=False,                 # one value for all servers; API 2.4
+    section="Logging",            # heading to show it under; API 2.6
 )
 ```
 
@@ -213,6 +215,9 @@ that no longer exists in the guild stays selected and is labelled as missing,
 rather than being quietly replaced. If the bot cannot be reached the field falls
 back to a plain id box.
 
+Settings with the same `section` are shown together under that heading, at the
+place of the first one. The others stay where you declared them.
+
 ### SettingType
 
 | Type | Renders as |
@@ -228,6 +233,19 @@ back to a plain id box.
 | `channel` | A channel of the server, picked from a list grouped by category. Read back as an `int`. |
 | `category` | A category of the server, picked from a list. Read back as an `int`. |
 | `role` | A role of the server, picked from a list. Read back as an `int`. |
+| `channels`, `categories`, `roles` | Several of them, picked one after another. Read back as a `list[int]`, in the order they were added. `set` also takes the Discord objects. Since API 2.6. |
+| `color` | A colour picker with a box for the code. Read back as `"#rrggbb"`, which `discord.Colour.from_str` and Pillow take. Left empty, it is your default, or `""` without one. Since API 2.6. |
+| `image` | An uploaded PNG, JPEG, GIF or WebP of up to 10 MB, with a preview. Read back as the `Path` of the file, or `None`. Since API 2.6. |
+
+A `channel`, `category` or `role` setting can become its plural under the same
+key: what was chosen is kept, as a list of one. The default is then a list too,
+such as `default=()`.
+
+An image has no `default`; use `await self.settings.get("banner") or MY_OWN_FILE`.
+Read the path each time you need it, because the file is deleted when another one
+is uploaded. `set` takes the image as `bytes` or a `Path`, and `None` removes it.
+The file name says which of the four formats it is, but only its first bytes were
+checked: it can still be damaged, so handle errors when you open it.
 
 ## The context
 
@@ -475,6 +493,19 @@ response.
 ```js
 const data = await doppler.call('POST', '/save', payload);
 ```
+
+Since API 2.6 the body can also be a `File` or `Blob`, which is sent as it is
+instead of as JSON. Your endpoint gets it with `await request.read()`, and its
+type in `request.content_type`. Add anything else it needs to the path, as in
+`/image?name=banner`.
+
+```js
+await doppler.call('POST', '/image', fileInput.files[0]);
+```
+
+A request can be up to 15 MB, which is enough for a 10 MB image inside JSON as
+base64. Before API 2.6 it was 1 MB. Check what you receive: the type is whatever
+the browser said.
 
 ### `doppler.bot()`
 

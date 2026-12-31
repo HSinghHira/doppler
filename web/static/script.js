@@ -507,6 +507,26 @@ function renderPluginField(pluginId, field, value) {
             input = guildPicker(inputId, field, value);
             break;
 
+        case 'channels':
+        case 'categories':
+        case 'roles':
+            input = guildListPicker(inputId, field, value);
+            break;
+
+        case 'color':
+            input = `<div class="flex gap-2">
+                <input type="color" value="${escapeHtml(value || '#000000')}" aria-label="Pick: ${escapeHtml(field.label)}"
+                    oninput="$('${inputId}').value = this.value" class="color-swatch">
+                <input type="text" id="${inputId}" data-key="${escapeHtml(field.key)}" data-type="color" value="${escapeHtml(value)}"
+                    maxlength="7" placeholder="${escapeHtml(field.default || '#5865f2')}" spellcheck="false" oninput="syncColor(this)"
+                    class="${base.replace('w-full', 'w-32')} font-mono">
+            </div>`;
+            break;
+
+        case 'image':
+            input = imagePicker(pluginId, inputId, field, value);
+            break;
+
         case 'int':
         case 'float':
             input = `<input type="number" id="${inputId}" data-key="${escapeHtml(field.key)}" data-type="${field.type}"
@@ -524,6 +544,76 @@ function renderPluginField(pluginId, field, value) {
     return `<div>${label}${input}${hint}</div>`;
 }
 
+
+// Settings that name a section are shown together, where the first of them is.
+function renderPluginFields(plugin, values) {
+    const groups = new Map();
+    (plugin.settings_schema || []).forEach((field, index) => {
+        const key = field.section ? `section ${field.section}` : index;
+        if (!groups.has(key)) groups.set(key, { title: field.section, html: '' });
+        groups.get(key).html += renderPluginField(plugin.id, field, values[field.key]);
+    });
+    return [...groups.values()].map(({ title, html }) => !title ? html : `
+        <fieldset class="settings-section">
+            <legend>${escapeHtml(title)}</legend>
+            <div class="space-y-4">${html}</div>
+        </fieldset>`).join('');
+}
+
+function syncColor(input) {
+    const match = /^#?([0-9a-f]{6})$/i.exec(input.value.trim());
+    if (match) input.previousElementSibling.value = `#${match[1]}`;
+}
+
+const SETTING_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+// A chosen picture waits on its field as `picked` until the form is saved.
+function imagePicker(pluginId, inputId, field, value) {
+    const button = 'rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] px-3 py-1.5 text-xs font-semibold text-gray-300 transition';
+    const src = value
+        ? `${BOT_BASE}/api/plugins/image/${pluginId}/${field.key}?v=${encodeURIComponent(value)}${guildQuery(selectedGuild).replace('?', '&')}`
+        : '';
+    return `<div class="image-setting" data-key="${escapeHtml(field.key)}" data-type="image">
+        <img src="${escapeHtml(src)}" alt="Current picture" ${src ? '' : 'hidden'}>
+        <div class="flex flex-wrap gap-2">
+            <input type="file" id="${inputId}" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" onchange="pickSettingImage(this)">
+            <button type="button" onclick="$('${inputId}').click()" class="${button}"
+                aria-label="Choose an image for ${escapeHtml(field.label)}">Choose image</button>
+            <button type="button" onclick="showSettingImage(this.closest('.image-setting'), '')" class="${button}" data-remove ${src ? '' : 'hidden'}
+                aria-label="Remove the image of ${escapeHtml(field.label)}">Remove</button>
+        </div>
+        <p class="text-[11px] text-gray-400" role="status">PNG, JPEG, GIF or WebP, up to 10 MB.</p>
+    </div>`;
+}
+
+function showSettingImage(box, picked) {
+    box.picked = picked;
+    const img = box.querySelector('img');
+    img.hidden = !picked;
+    if (picked) img.src = picked;
+    else img.removeAttribute('src');
+    box.querySelector('[data-remove]').hidden = !picked;
+    box.querySelector('[role="status"]').textContent = picked ? 'Save the settings to use this image.' : 'Save the settings to remove the image.';
+}
+
+function pickSettingImage(input) {
+    const file = input.files[0];
+    // Cleared, so that choosing the same file again is noticed.
+    input.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+        DopplerUI.toast('Use a PNG, JPEG, GIF or WebP image.', 'error');
+        return;
+    }
+    if (file.size > SETTING_IMAGE_MAX_BYTES) {
+        DopplerUI.toast('This image is larger than 10 MB. Choose a smaller one.', 'error');
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => showSettingImage(input.closest('.image-setting'), reader.result);
+    reader.onerror = () => DopplerUI.toast('This file could not be read.', 'error');
+    reader.readAsDataURL(file);
+}
 
 // The selected server's channels, categories and roles. Fetched once for each: the
 // settings forms are rendered synchronously from strings, so this has to be in
@@ -548,6 +638,86 @@ async function ensureGuildOptions() {
     return guildOptions;
 }
 
+// What a server has of one kind, as [heading, [[id, name], ...]] groups.
+function guildChoices(type) {
+    if (type.startsWith('role')) return [['', guildOptions.roles.map(r => [r.id, `@${r.name}`])]];
+    if (type.startsWith('categor')) return [['', guildOptions.categories.map(c => [c.id, c.name])]];
+
+    // Channels read far better grouped the way Discord shows them.
+    const named = list => list.map(ch => [ch.id, `${ch.kind === 'voice' ? '🔊' : '#'} ${ch.name}`]);
+    const groups = guildOptions.categories.map(cat => [cat.name, named(guildOptions.channels.filter(ch => ch.category === cat.id))]);
+    const loose = guildOptions.channels.filter(ch => !ch.category);
+    if (loose.length) groups.unshift(['No category', named(loose)]);
+    return groups.filter(([, list]) => list.length);
+}
+
+function guildOptionTags(groups, selected = '') {
+    return groups.map(([heading, list]) => {
+        const options = list
+            .map(([id, name]) => `<option value="${id}" ${id === selected ? 'selected' : ''}>${escapeHtml(name)}</option>`)
+            .join('');
+        return heading ? `<optgroup label="${escapeHtml(heading)}">${options}</optgroup>` : options;
+    }).join('');
+}
+
+// Several channels, categories or roles: what is chosen, and a list to add from.
+function guildListPicker(inputId, field, value) {
+    const base = 'w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-sm focus:outline-none focus:border-indigo-500 transition';
+    const ids = Array.isArray(value) ? value : [];
+    const attrs = `data-key="${escapeHtml(field.key)}" data-type="${field.type}"`;
+
+    if (!guildOptions || guildOptions.unavailable) {
+        const why = guildOptions && guildOptions.unavailable ? `List unavailable (${guildOptions.unavailable}). ` : '';
+        return `<input type="text" id="${inputId}" ${attrs} value="${escapeHtml(ids.join(', '))}" class="${base} font-mono">
+                <p class="text-[11px] text-amber-400 mt-1">${escapeHtml(why)}Enter the ids, separated by commas.</p>`;
+    }
+    return `<div>
+        <input type="hidden" ${attrs} value="${escapeHtml(ids.join(','))}">
+        <ul class="chips">${guildChips(field.type, ids)}</ul>
+        <select id="${inputId}" onchange="addGuildChoice(this)" class="${base}">${guildAddOptions(field.type, ids)}</select>
+    </div>`;
+}
+
+function guildChips(type, ids) {
+    const names = new Map(guildChoices(type).flatMap(([, list]) => list));
+    return ids.map(id => {
+        const name = names.get(id) || `${id} (no longer in the server)`;
+        return `<li>${escapeHtml(name)}<button type="button" data-id="${escapeHtml(id)}" onclick="removeGuildChoice(this)"
+            aria-label="Remove ${escapeHtml(name)}">×</button></li>`;
+    }).join('');
+}
+
+function guildAddOptions(type, ids) {
+    const left = guildChoices(type)
+        .map(([heading, list]) => [heading, list.filter(([id]) => !ids.includes(id))])
+        .filter(([, list]) => list.length);
+    const what = { channels: 'channel', categories: 'category', roles: 'role' }[type];
+    return `<option value="">${left.length ? `Add a ${what}...` : `No other ${type} to add`}</option>${guildOptionTags(left)}`;
+}
+
+function splitIds(text) {
+    return text.split(/[\s,]+/).filter(Boolean);
+}
+
+function setGuildChoices(select, change) {
+    const field = select.parentElement.querySelector('[data-key]');
+    const ids = change(splitIds(field.value));
+    field.value = ids.join(',');
+    select.previousElementSibling.innerHTML = guildChips(field.dataset.type, ids);
+    select.innerHTML = guildAddOptions(field.dataset.type, ids);
+}
+
+function addGuildChoice(select) {
+    const added = select.value;
+    if (added) setGuildChoices(select, ids => [...ids, added]);
+}
+
+function removeGuildChoice(button) {
+    const select = button.closest('ul').nextElementSibling;
+    setGuildChoices(select, ids => ids.filter(id => id !== button.dataset.id));
+    select.focus({ preventScroll: true });
+}
+
 // An id typed by hand is a chance to get it wrong and no way to notice. These
 // fields become a list of what the guild actually has.
 function guildPicker(inputId, field, value) {
@@ -565,35 +735,13 @@ function guildPicker(inputId, field, value) {
                 ${why ? `<p class="text-[11px] text-amber-400 mt-1">Channel list unavailable (${escapeHtml(why)}) — enter the id.</p>` : ''}`;
     }
 
-    const chosen = [];
-    let body = '';
-
-    if (field.type === 'role') {
-        body = guildOptions.roles
-            .map(r => `<option value="${r.id}" ${r.id === current ? (chosen.push(1), 'selected') : ''}>@${escapeHtml(r.name)}</option>`)
-            .join('');
-    } else if (field.type === 'category') {
-        body = guildOptions.categories
-            .map(c => `<option value="${c.id}" ${c.id === current ? (chosen.push(1), 'selected') : ''}>${escapeHtml(c.name)}</option>`)
-            .join('');
-    } else {
-        // Channels read far better grouped the way Discord shows them.
-        const groups = guildOptions.categories.map(cat => [cat.name, guildOptions.channels.filter(ch => ch.category === cat.id)]);
-        const loose = guildOptions.channels.filter(ch => !ch.category);
-        if (loose.length) groups.unshift(['No category', loose]);
-
-        body = groups
-            .filter(([, list]) => list.length)
-            .map(([name, list]) => `<optgroup label="${escapeHtml(name)}">` + list
-                .map(ch => `<option value="${ch.id}" ${ch.id === current ? (chosen.push(1), 'selected') : ''}>` +
-                           `${ch.kind === 'voice' ? '🔊 ' : '# '}${escapeHtml(ch.name)}</option>`)
-                .join('') + '</optgroup>')
-            .join('');
-    }
+    const groups = guildChoices(field.type);
+    const known = groups.some(([, list]) => list.some(([id]) => id === current));
+    const body = guildOptionTags(groups, current);
 
     // A channel that has since been deleted must stay visible and selected,
     // rather than the form quietly reassigning the setting to whatever is first.
-    const stale = current && current !== '0' && !chosen.length
+    const stale = current && current !== '0' && !known
         ? `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)} — no longer in the server</option>`
         : '';
 
@@ -648,9 +796,7 @@ function renderPluginCard(plugin) {
 
     // Settings are only readable while the plugin is running, since the schema
     // lives in the plugin's own code.
-    const fields = (plugin.settings_schema || [])
-        .map(f => renderPluginField(plugin.id, f, values[f.key]))
-        .join('');
+    const fields = renderPluginFields(plugin, values);
 
     const expandable = plugin.running && fields;
     const isOpen = expandable && expandedPlugins.has(plugin.id);
@@ -788,11 +934,31 @@ function reloadPlugin(pluginId, button) {
 
 function savePluginSettings(pluginId, button) {
     const values = {};
+    const images = [];
     document.querySelectorAll(`#plugin-body-${pluginId} [data-key]`).forEach(el => {
-        values[el.dataset.key] = el.dataset.type === 'bool' ? el.checked : el.value;
+        const { key, type } = el.dataset;
+        if (type === 'image') {
+            if (el.picked !== undefined) images.push(el);
+        } else if (['channels', 'categories', 'roles'].includes(type)) {
+            values[key] = splitIds(el.value);
+        } else {
+            values[key] = type === 'bool' ? el.checked : el.value;
+        }
     });
+    const guild = selectedGuild;
+    const save = changed => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values: changed, guild });
 
-    DopplerUI.run(button, () => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values, guild: selectedGuild }),
+    DopplerUI.run(button, async () => {
+        await save(values);
+        // Each on its own: together they could be too large for one request.
+        for (const box of images) {
+            const picked = box.picked;
+            await save({ [box.dataset.key]: picked });
+            if (box.picked !== picked) continue;
+            delete box.picked;
+            box.querySelector('[role="status"]').textContent = picked ? 'Image saved.' : 'Image removed.';
+        }
+    },
         { busy: 'Saving...', done: `Settings saved${selectedGuild ? ` for ${selectedServerName()}` : ''}.` });
 }
 
@@ -1320,7 +1486,8 @@ const PLUGIN_PAGE_SHIM = `<script>
     }
 
     window.doppler = {
-        // Call one of this plugin's own declared endpoints.
+        // Call one of this plugin's own declared endpoints. A File or Blob as
+        // the body is sent as it is, anything else as JSON.
         call: function (method, path, body) {
             return request({ __doppler: 'call', method: method, path: path, body: body });
         },
@@ -1397,10 +1564,11 @@ window.addEventListener('message', async event => {
         const res = await fetch(`${BOT_BASE}/api/plugin/${owner.id}${path}`, {
             method: (msg.method || 'GET').toUpperCase(),
             headers: {
-                ...(msg.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+                ...(msg.body === undefined ? {}
+                    : { 'Content-Type': msg.body instanceof Blob ? msg.body.type || 'application/octet-stream' : 'application/json' }),
                 ...(owner.guild ? { 'X-Doppler-Guild': owner.guild } : {}),
             },
-            body: msg.body === undefined ? undefined : JSON.stringify(msg.body),
+            body: msg.body === undefined || msg.body instanceof Blob ? msg.body : JSON.stringify(msg.body),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) reply(null, data.detail || data.message || `HTTP ${res.status}`);
