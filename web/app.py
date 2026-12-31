@@ -1463,9 +1463,9 @@ async def list_sources(bot: CurrentBot):
 
 
 @bot_router.get("/api/plugins/catalog")
-async def plugin_catalog(bot: CurrentBot):
-    """Everything the configured sources offer, with install state and trust."""
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/catalog"))
+async def plugin_catalog(bot: CurrentBot, cached: bool = False):
+    """Everything the configured sources offer, with install state, trust and updates."""
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/catalog", {"cached": "1"} if cached else None))
 
 
 @bot_router.post("/api/plugins/sources/add")
@@ -1596,7 +1596,8 @@ async def get_plugin_page(bot: CurrentBot, plugin_id: str, access: CurrentAccess
         raise HTTPException(status_code=response.status_code,
                             detail=response.json().get("message", "Page unavailable"))
 
-    return JSONResponse({"status": "ok", "html": response.text})
+    return JSONResponse({"status": "ok", "html": response.text,
+                         "revision": response.headers.get("X-Doppler-Revision")})
 
 
 @bot_router.get("/api/plugin-endpoints")

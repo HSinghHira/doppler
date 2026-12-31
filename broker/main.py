@@ -436,34 +436,7 @@ async def handle_remove_source(request):
 
 
 async def handle_catalog(request):
-    """Everything on offer, across every configured source."""
-    installed = sources.load_installed()
-    entries = []
-    errors = {}
-
-    for source in sources.load_sources():
-        try:
-            catalog = await sources.fetch_catalog(source)
-        except sources.SourceError as e:
-            errors[source["name"]] = str(e)
-            continue
-
-        for plugin in catalog.get("plugins", []):
-            plugin_id = plugin.get("id")
-            if not plugin_id:
-                continue
-            record = installed.get(plugin_id)
-            entries.append({
-                **plugin,
-                "source": source["name"],
-                "source_label": source.get("label", source["name"]),
-                "trusted": bool(source.get("trusted")),
-                "installed": record is not None,
-                "installed_version": record["version"] if record else None,
-                # Only meaningful when installed from a different source.
-                "installed_from": record["source"] if record else None,
-            })
-
+    entries, errors = await sources.catalog(cached=request.query.get("cached") == "1")
     return web.json_response({"status": "ok", "plugins": entries, "errors": errors})
 
 

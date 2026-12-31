@@ -116,7 +116,7 @@ without importing its Python.
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.5. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.6. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
@@ -126,6 +126,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.6 | `changes` in a source's catalogue, shown with the update notice — see [Updates](#updates) |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
@@ -606,14 +607,41 @@ my_plugin/
         {
             "id": "my_plugin",
             "name": "My Plugin",
-            "version": "1.0.0",
+            "version": "1.1.0",
+            "api_version": "2.5",
             "description": "...",
             "icon": "🧩",
-            "services": []
+            "services": [],
+            "changes": {
+                "1.1.0": ["Added a button to close all tickets.", "Fixed the date in reminders."],
+                "1.0.1": "Fixed a crash when a channel was deleted."
+            }
         }
     ]
 }
 ```
+
+### Updates
+
+When `index.json` offers a newer `version` than the one installed from that source,
+owners see it on the plugin's card, with a button to update. Raise the version in
+`plugin.json` and `index.json` together: the notice compares the installed
+`plugin.json` with `index.json`, so if only one is raised it never shows, or never
+goes away.
+
+Versions made of numbers, such as `1.10.2`, are compared as numbers. For anything
+else, any difference counts as an update.
+
+- `changes` is optional, and says what is new: for each version a text, or a list of
+  texts. Everything after the installed version is shown, so keep the older entries.
+  It is plain text. A Doppler before API 2.6 ignores it.
+- `api_version` in `index.json` is optional too. With it, someone whose Doppler is too
+  old for the update is told so instead of being offered the button.
+
+An update is only put in place if its `plugin.json` is valid and fits the bot's plugin
+API. Otherwise the installed version stays. After an update or a reload, the plugin's
+[page](#pages) loads again by itself for whoever did it, and anyone else who has it
+open gets a Refresh button within a minute.
 
 ## What plugins may do
 

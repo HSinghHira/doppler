@@ -8,6 +8,11 @@ much less often than the bot around it.
 
 ### Added
 
+- Update notices. When a plugin's source has a newer version, owners see a count next
+  to Plugins and, on the plugin's card, what changed and an Update button. Sources
+  describe their changes in `index.json`; see Publishing in the plugin reference.
+- Updating or reloading a plugin also refreshes its page, without reloading the
+  dashboard. Anyone else who has the page open is offered a Refresh button.
 - An Activity page, linked from the home page and each bot's sidebar, says who changed
   what in the dashboard and when. It can be filtered by person and bot, and is for
   owners only. Tokens, keys and texts are never in it, only that they changed. Plugins
@@ -51,6 +56,8 @@ much less often than the bot around it.
 
 ### Changed
 
+- A plugin whose `plugin.json` is invalid or needs a newer plugin API is no longer
+  installed. Before, it replaced a working version and then failed to load.
 - Someone who stops being an administrator of the main server loses access within a
   minute. Before, they kept it until they logged out.
 - Navigation moved from the top bar to a sidebar on the left. Plugin pages are in
