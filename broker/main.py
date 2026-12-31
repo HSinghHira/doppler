@@ -27,7 +27,7 @@ from pathlib import Path
 import docker
 from aiohttp import web
 
-from broker import secret_store, sources
+from broker import packages, secret_store, sources
 from broker.providers import ai as ai_providers
 from dopplerbot.plugins.manifest import PluginManifestError, load_manifest, sidecar_name
 
@@ -504,7 +504,39 @@ async def handle_uninstall(request):
     except sources.SourceError as e:
         return web.json_response({"status": "error", "message": str(e)}, status=404)
 
+    await packages.remove(plugin_id)
+
     return web.json_response({"status": "ok"})
+
+
+# ---------------------------------------------------------------------
+# Python packages. Two steps, so that what gets installed is exactly what the
+# operator was shown.
+
+async def _packages(work) -> web.Response:
+    try:
+        return web.json_response({"status": "ok", **await work})
+    except packages.PackageError as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=400)
+    except Exception as e:
+        log.exception("Failed to handle Python packages")
+        return web.json_response({"status": "error", "message": f"{type(e).__name__}: {e}"}, status=500)
+
+
+async def handle_plan_packages(request):
+    data = await request.json()
+    manifest = (await asyncio.to_thread(discover_manifests)).get(data.get("plugin"))
+    if manifest is None:
+        return web.json_response({"status": "error", "message": "This plugin is not installed."}, status=404)
+    return await _packages(packages.plan(manifest, data.get("core") or {}))
+
+
+async def handle_approve_packages(request):
+    data = await request.json()
+    manifest = (await asyncio.to_thread(discover_manifests)).get(data.get("plugin"))
+    if manifest is None:
+        return web.json_response({"status": "error", "message": "This plugin is not installed."}, status=404)
+    return await _packages(packages.approve(manifest, data.get("fingerprint")))
 
 
 # ---------------------------------------------------------------------
@@ -615,6 +647,8 @@ def make_app():
     app.router.add_get("/catalog", handle_catalog)
     app.router.add_post("/plugins/install", handle_install)
     app.router.add_post("/plugins/uninstall", handle_uninstall)
+    app.router.add_post("/packages/plan", handle_plan_packages)
+    app.router.add_post("/packages/approve", handle_approve_packages)
     app.router.add_get("/providers", handle_providers)
     app.router.add_post("/providers", handle_set_provider)
     app.router.add_post("/ai/complete", handle_ai_complete)

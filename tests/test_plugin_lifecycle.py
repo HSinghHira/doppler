@@ -111,7 +111,9 @@ CRASHING = """
 """
 
 
-class LifecycleTest(unittest.IsolatedAsyncioTestCase):
+class PluginTest(unittest.IsolatedAsyncioTestCase):
+    """The loader over an empty plugins folder; install() puts something in it."""
+
     async def asyncSetUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -138,8 +140,6 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
         async def taken(interaction):
             pass
 
-        self.before = self.registered()
-
     async def asyncTearDown(self):
         await self.registry.unload_all()
         await database.close_db()
@@ -152,6 +152,12 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
             {"id": plugin_id, "name": plugin_id, "version": "1", "api_version": "2.1", **fields}
         ))
         self.registry.discover()
+
+
+class LifecycleTest(PluginTest):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.before = self.registered()
 
     def registered(self) -> dict:
         return {
@@ -263,9 +269,9 @@ class LifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(has_plugin("missing"))
 
     def test_api_versions(self):
-        accepted = {v: manifest.is_api_compatible(v) for v in ("2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "1.0")}
+        accepted = {v: manifest.is_api_compatible(v) for v in ("2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "1.0")}
         self.assertEqual(
-            accepted, {"2.0": True, "2.1": True, "2.2": False, "2.3": True, "2.4": True, "2.5": True, "2.6": False, "1.0": False}
+            accepted, {"2.0": True, "2.1": True, "2.2": False, "2.3": True, "2.4": True, "2.5": True, "2.6": True, "2.7": False, "1.0": False}
         )
 
 

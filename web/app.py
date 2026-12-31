@@ -1,4 +1,5 @@
 import asyncio
+import importlib.metadata
 import logging
 import os
 import platform
@@ -1234,14 +1235,14 @@ async def _tell_other_bots(origin: BotInstance, path: str, payload: dict) -> Non
     ))
 
 
-async def _call_broker(method: str, path: str, payload: dict | None = None) -> dict:
+async def _call_broker(method: str, path: str, payload: dict | None = None, timeout: float = 60.0) -> dict:
     """Talk to the broker directly; see BROKER_API above for why."""
     try:
         async with httpx.AsyncClient() as client:
             if method == "GET":
                 response = await client.get(f"{BROKER_API}{path}", timeout=15.0)
             else:
-                response = await client.post(f"{BROKER_API}{path}", json=payload or {}, timeout=60.0)
+                response = await client.post(f"{BROKER_API}{path}", json=payload or {}, timeout=timeout)
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Broker is not reachable: {e}") from e
 
@@ -1499,6 +1500,37 @@ async def install_plugin(bot: CurrentBot, payload: InstallPayload, record: Recor
            [f"Version {' → '.join(dict.fromkeys(versions))}"] * bool(versions) + [f"From {payload.source}"], bot=bot)
     await _tell_other_bots(bot, "/internal/plugins/installed-elsewhere", {"plugin": payload.plugin})
     return JSONResponse(result)
+
+
+def _core_packages() -> dict[str, str]:
+    """What the bot itself runs on. The dashboard is built from the same image."""
+    found = {}
+    for dist in importlib.metadata.distributions():
+        found.setdefault(dist.metadata["Name"], dist.version)
+    return found
+
+
+@bot_router.get("/api/plugins/packages")
+async def plan_packages(bot: CurrentBot, plugin: str):
+    """The Python packages a plugin would get, for an owner to approve."""
+    core = await asyncio.to_thread(_core_packages)
+    return JSONResponse(await _call_broker("POST", "/packages/plan", {"plugin": plugin, "core": core}, timeout=200.0))
+
+
+class ApprovePackagesPayload(BaseModel):
+    plugin: str
+    fingerprint: str
+
+
+@bot_router.post("/api/plugins/packages/approve")
+async def approve_packages(bot: CurrentBot, payload: ApprovePackagesPayload, record: Record):
+    result = await _call_broker("POST", "/packages/approve", payload.model_dump(), timeout=660.0)
+    record(f"Installed Python packages for {_plugin_name(payload.plugin)}",
+           [f"{package['name']} {package['version']}" for package in result["packages"]], bot=bot)
+    await _tell_other_bots(bot, "/internal/plugins/packages-changed", {"plugin": payload.plugin})
+    return JSONResponse(await _call_bot(
+        bot, "POST", "/internal/plugins/packages-changed", {"plugin": payload.plugin}, timeout=60.0
+    ))
 
 
 @bot_router.post("/api/plugins/uninstall")

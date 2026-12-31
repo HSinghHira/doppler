@@ -48,6 +48,7 @@ from dopplerbot.database import (
     set_settings,
 )
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import images  # noqa: F401  re-exported for plugins
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase
 from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec, sidecar_name

@@ -10,3 +10,5 @@ its own. Change it from the dashboard, or edit it here and restart the broker.
   containers by the broker.
 - `installed.json` — written by the broker: which source each installed plugin
   came from. Do not edit by hand.
+- `packages.json` — written by the broker: which Python packages were approved
+  for each plugin. Do not edit by hand.

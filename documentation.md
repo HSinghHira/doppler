@@ -4,7 +4,7 @@ Reference for writing a Doppler plugin. This file is the reference itself: a
 running dashboard renders it at `/docs/plugins`, with the API version that
 install actually implements shown in the header.
 
-**Plugin API 2.4**
+**Plugin API 2.6**
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -12,6 +12,8 @@ install actually implements shown in the header.
 - [The Plugin class](#the-plugin-class)
 - [Settings](#settings)
 - [The context](#the-context)
+- [Images](#images)
+- [Python packages](#python-packages)
 - [Several servers](#several-servers)
 - [Several bots](#several-bots)
 - [Pages](#pages)
@@ -106,7 +108,7 @@ without importing its Python.
 | `author` | no | |
 | `icon` | no | One emoji. Defaults to 🧩. |
 | `homepage` | no | |
-| `requirements` | no | pip packages you need. **Shown, not installed** — pulling packages on the operator's behalf is their decision, not the plugin's. |
+| `requirements` | no | pip packages you need. Installed once the operator approves them — see [Python packages](#python-packages). |
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
 | `per_server` | no | Whether the plugin can serve several servers, each with its own settings. Defaults to false, which keeps it in the main server — see [Several servers](#several-servers). Since API 2.4. |
 | `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
@@ -126,6 +128,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.6 | Text on images in any language: `images`. Python packages from `requirements`, once approved |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
@@ -356,6 +359,69 @@ if self.ctx.has_plugin("verifier"):
 
 The `commands.Bot` instance, a logger named `plugin.<id>` that writes to the
 dashboard's live log, and your own parsed manifest.
+
+## Images
+
+*Since plugin API 2.6.* Pillow is included, and so are the Noto fonts for most
+languages, Chinese, Japanese and Korean, and colour emoji. Do not list Pillow in
+`requirements`.
+
+A font only draws the characters it has, and Pillow shows a box for the rest.
+`images.draw_text` picks a font for each part of the text instead, so use it for
+anything a member wrote:
+
+```python
+import asyncio
+import io
+
+from PIL import Image
+from dopplerbot.plugins.api import images
+
+def welcome_card(name: str) -> io.BytesIO:
+    card = Image.new("RGBA", (800, 240), "#2b2d31")
+    images.draw_text(card, (400, 120), name, 48, "white", bold=True, anchor="mm", max_width=720)
+    file = io.BytesIO()
+    card.save(file, "PNG")
+    file.seek(0)
+    return file
+
+# Drawing takes a while, and the bot waits for it unless it runs in a thread.
+file = await asyncio.to_thread(welcome_card, member.display_name)
+```
+
+| | |
+| --- | --- |
+| `images.draw_text(image, xy, text, size, fill="white", *, bold=False, anchor="la", max_width=None)` | Draws one line and returns its width. Text wider than `max_width` ends in "…". The anchor is Pillow's: `l`, `m` or `r`, then `a`, `m`, `s` or `d`. |
+| `images.text_width(text, size, *, bold=False)` | The width it would have. |
+| `images.font(size, bold=False)` | The main font, for Pillow's own functions. Latin, Greek and Cyrillic only. |
+
+The image has to be `RGB` or `RGBA` for emoji in colour. Line breaks become spaces.
+
+## Python packages
+
+List what you need in `requirements`, the way pip writes it:
+
+```json
+"requirements": ["python-slugify>=8", "numpy>=2,<3"]
+```
+
+After your plugin is installed, its card has a **Review packages** button. It shows
+an owner every package with its version, including what yours depend on, and
+installs exactly those once they approve. This is done once for all bots. An
+update that needs something new asks again.
+
+- With `api_version` 2.6 or later, your plugin does not start until everything
+  is approved, so you can import at the top of `plugin.py`. Older plugins start
+  regardless, as before.
+- Only packages from PyPI, by name. Links, paths and pip options are refused.
+- Only packages with a ready-made build (a wheel) for the bot's Python. Building
+  one would run its code during the installation.
+- **There is one version of each package**, shared with the bot and all plugins.
+  Yours is refused if it needs a different one, so ask for a range rather than an
+  exact version.
+- What the bot already has is not installed again, but list it if you import it.
+- After an update to a package that is in use, the bot has to be restarted. The
+  dashboard says so.
 
 ## Several servers
 
@@ -623,7 +689,7 @@ actually exists.
 **Actually enforced**
 
 - No access to Docker: the bot container has no socket.
-- `config/` and `plugins/` are read-only, so a plugin cannot mark its own source
+- `config/`, `plugins/` and `packages/` are read-only, so a plugin cannot mark its own source
   trusted or rewrite another plugin's files.
 - Sidecars are refused to plugins from untrusted sources.
 - The AI provider's key is held outside this process; you get generated text,

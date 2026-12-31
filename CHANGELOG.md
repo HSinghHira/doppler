@@ -8,6 +8,12 @@ much less often than the bot around it.
 
 ### Added
 
+- Python packages for plugins. A plugin that needs some shows a **Review packages**
+  button; an owner sees every package and version first, and nothing is installed
+  before they approve. Needs `make update`, since both images change.
+- Plugin API 2.6: `images.draw_text()` writes in most languages and with emoji.
+  Pillow and the Noto fonts are included, which adds about 150 MB to the bot's
+  image. Plugins that target an older version keep working unchanged.
 - An Activity page, linked from the home page and each bot's sidebar, says who changed
   what in the dashboard and when. It can be filtered by person and bot, and is for
   owners only. Tokens, keys and texts are never in it, only that they changed. Plugins

@@ -634,14 +634,26 @@ function renderPluginCard(plugin) {
         ? '<span class="text-[10px] text-gray-500 font-semibold">● OFF HERE</span>'
         : plugin.running
         ? '<span class="text-[10px] text-green-400 font-semibold">● RUNNING</span>'
-        : (plugin.enabled
+        : (plugin.enabled && needsPackages(plugin)
+            ? '<span class="text-[10px] text-amber-300 font-semibold">● NEEDS PACKAGES</span>'
+            : plugin.enabled
             ? '<span class="text-[10px] text-red-400 font-semibold">● FAILED</span>'
             : '<span class="text-[10px] text-gray-500 font-semibold">● DISABLED</span>');
 
     // Shown outside the collapsible body: a plugin that failed to load should
     // say so without the user having to open it first.
-    const error = plugin.error
+    const waiting = !plugin.running && plugin.enabled && needsPackages(plugin);
+    const error = plugin.error && !(waiting && plugin.error.startsWith('Needs Python packages'))
         ? `<p class="text-[11px] text-red-400 bg-red-500/10 border border-red-500/30 rounded p-2 font-mono break-words mx-4 sm:mx-5 mb-4">${escapeHtml(plugin.error)}</p>`
+        : '';
+
+    const packages = needsPackages(plugin)
+        ? `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded p-3 mx-4 sm:mx-5 mb-4">
+               <span class="min-w-0 break-words">Needs Python packages: <span class="font-mono">${escapeHtml(plugin.packages_needed.join(', '))}</span></span>
+               ${IS_OWNER ? `<button type="button" onclick="reviewPackages('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="packages"
+                   class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition">Review packages</button>`
+               : '<span class="shrink-0">An owner has to approve them.</span>'}
+           </div>`
         : '';
 
     // Settings are only readable while the plugin is running, since the schema
@@ -724,6 +736,7 @@ function renderPluginCard(plugin) {
                     onchange="togglePlugin('${plugin.id}', this)">`}
             </div>
         </div>
+        ${packages}
         ${error}
         ${body}
     </div>`;
@@ -900,9 +913,41 @@ async function installPlugin(source, pluginId, button) {
 
     DopplerUI.run(button, async () => {
         const data = await changePlugin('install', { source, plugin: pluginId });
-        if (data.error) throw new Error(`${pluginId} was installed but failed to load:\n${data.error}`);
+        if (needsPackages(data)) reviewPackages(pluginId);
+        else if (data.error) throw new Error(`${pluginId} was installed but failed to load:\n${data.error}`);
         return data;
-    }, { busy: 'Installing...', done: data => `${pluginId} installed${data.running ? ' and running' : ''}.` });
+    }, { busy: 'Installing...', done: data => `${pluginId} installed${needsPackages(data) ? '. It needs Python packages'
+        : data.running ? ' and running' : ''}.` });
+}
+
+function needsPackages(plugin) {
+    return Boolean(plugin.packages_needed && plugin.packages_needed.length);
+}
+
+// Shows which Python packages a plugin needs, and installs them if approved.
+// Without a button, the messages at the top say what is going on.
+async function reviewPackages(pluginId, button = null) {
+    const plan = await DopplerUI.run(button,
+        () => api('GET', `${BOT_BASE}/api/plugins/packages?plugin=${encodeURIComponent(pluginId)}`), { busy: 'Checking...' });
+    if (!plan) return;
+
+    if (!await DopplerUI.confirm({
+        title: `Install Python packages for ${pluginId}?`,
+        text: "They come from PyPI, and their code runs inside your bot like the plugin's own.\n\n"
+            + plan.packages.map(p => `• ${p.name} ${p.version}${p.requested ? '' : ' (needed by the others)'}${p.summary ? `: ${p.summary}` : ''}`).join('\n'),
+        action: 'Approve and install',
+    })) return;
+
+    if (!button) DopplerUI.toast(`Installing packages for ${pluginId}...`);
+    await DopplerUI.run(button, async () => {
+        const data = await changePlugin('packages/approve', { plugin: pluginId, fingerprint: plan.fingerprint });
+        if (data.error && !data.restart_needed) throw new Error(`The packages were installed, but ${pluginId} failed to load:\n${data.error}`);
+        return data;
+    }, {
+        busy: 'Installing...',
+        done: data => data.restart_needed ? 'Packages installed. Restart the bot to use the new versions.'
+            : `Packages installed${data.running ? ` and ${pluginId} is running` : ''}.`,
+    });
 }
 
 async function uninstallPlugin(pluginId, button) {

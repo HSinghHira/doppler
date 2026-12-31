@@ -31,6 +31,7 @@ from pathlib import Path
 
 from dopplerbot import instances, servers
 from dopplerbot.database import get_settings_by_category, set_settings
+from dopplerbot.plugins import packages
 from dopplerbot.plugins.api import Plugin, PluginContext, ServiceManager, ServiceUnavailable, SettingType
 from dopplerbot.plugins.manifest import (
     PLUGIN_PACKAGE,
@@ -369,6 +370,15 @@ class PluginRegistry:
             log.error("Cannot load %r: not discovered.", plugin_id)
             return False
 
+        packages.activate(plugin_id)
+        # Older plugins start regardless, as they always have: some declare a
+        # package that they can do without.
+        if manifest.targets_api(2, 6) and (needed := packages.needed(manifest)):
+            self.errors[plugin_id] = f"Needs Python packages that are not approved yet: {', '.join(needed)}"
+            log.warning("Not starting %r. %s", plugin_id, self.errors[plugin_id])
+            await self._stop_services(manifest)
+            return False
+
         context = None
         with StartupTasks() as tasks:
             try:
@@ -499,6 +509,17 @@ class PluginRegistry:
                 return False
         return await self._load(plugin_id)
 
+    async def packages_changed(self, plugin_id: str) -> bool:
+        """Start a plugin with the packages that were just approved for it.
+
+        Returns whether the bot has to restart first, because it already runs
+        another version of one of them.
+        """
+        outdated = packages.is_outdated(plugin_id)
+        if plugin_id in self.manifests and await self.is_enabled(plugin_id):
+            await self.reload(plugin_id)
+        return outdated
+
     async def load_all(self):
         """Discover everything and start whatever is enabled."""
         self.discover()
@@ -543,6 +564,7 @@ class PluginRegistry:
                 "running": entry is not None,
                 "active": guild_id is None or self.is_active(plugin_id, guild_id),
                 "error": self.errors.get(plugin_id),
+                "packages_needed": packages.needed(manifest),
                 "settings_schema": [s.to_dict() for s in schema if not s.hidden],
                 "values": _for_the_panel(await settings.all(), schema) if settings else {},
             })
