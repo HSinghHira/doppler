@@ -31,6 +31,7 @@ from pathlib import Path
 
 from dopplerbot import instances, servers
 from dopplerbot.database import get_settings_by_category, set_settings
+from dopplerbot.plugins import public, trust
 from dopplerbot.plugins.api import (
     ID_LIST_TYPES,
     Plugin,
@@ -531,6 +532,23 @@ class PluginRegistry:
 
     # ------------------------------------------------------------- dashboard IO
 
+    def public_page_of(self, plugin_id: str, guild_id: int | None):
+        """The public page a plugin could show for a server, if it is turned on."""
+        entry = self.loaded.get(plugin_id)
+        if entry is None or not entry.manifest.public_page or not trust.is_trusted(plugin_id):
+            return None
+        if guild_id is not None and not self.is_active(plugin_id, guild_id):
+            return None
+        return entry.manifest.public_page
+
+    async def _describe_public_page(self, plugin_id: str, guild_id: int | None) -> dict | None:
+        page = self.public_page_of(plugin_id, guild_id)
+        return page and {
+            "title": page.title,
+            "on": await public.is_on(plugin_id, guild_id),
+            "path": public.address(plugin_id, guild_id),
+        }
+
     async def describe(self, guild_id: int | None = None) -> list[dict]:
         """Everything the dashboard needs to render the plugins page.
 
@@ -559,6 +577,7 @@ class PluginRegistry:
                 "enabled": await self.is_enabled(plugin_id),
                 "running": entry is not None,
                 "active": guild_id is None or self.is_active(plugin_id, guild_id),
+                "public_page": await self._describe_public_page(plugin_id, guild_id),
                 "error": self.errors.get(plugin_id),
                 "settings_schema": [s.to_dict() for s in schema if not s.hidden],
                 "values": _for_the_panel(await settings.all(), schema) if settings else {},

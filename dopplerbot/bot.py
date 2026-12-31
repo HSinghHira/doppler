@@ -19,6 +19,7 @@ from dopplerbot import logs as bot_logs
 from dopplerbot.database import init_db, get_settings, close_db
 from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import public as public_pages
 from dopplerbot.plugins import trust as plugin_trust
 from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE, SettingType
 from dopplerbot.plugins.images import MAX_BODY_BYTES
@@ -503,6 +504,8 @@ async def handle_unload_plugin(request):
     plugin_id = (await request.json()).get("plugin")
     if await bot.plugins.unload(plugin_id, stop_services=True):
         schedule_sync()
+    # Only ever asked for because the plugin is being uninstalled.
+    await public_pages.forget(plugin_id)
     return web.json_response({"status": "ok"})
 
 
@@ -514,6 +517,8 @@ async def handle_uninstall_plugin(request):
     await bot.plugins.unload(plugin_id, stop_services=True)
 
     response = await _call_broker("POST", "/plugins/uninstall", data)
+    if response.status == 200:
+        await public_pages.forget(plugin_id)
     bot.plugins.discover()
     schedule_sync()
     return response
@@ -557,13 +562,20 @@ async def handle_plugin_page(request):
             {"status": "error", "message": f"{plugin_id!r} came from an untrusted source."}, status=403
         )
 
-    path = (entry.manifest.path / entry.manifest.page.entry).resolve()
-    # The manifest parser rejects escaping paths, but a symlink placed inside
-    # the plugin folder could still point outside it.
-    if not path.is_relative_to(entry.manifest.path.resolve()) or not path.is_file():
+    html = _read_page(entry.manifest, entry.manifest.page)
+    if html is None:
         return web.json_response({"status": "error", "message": "Page file is missing"}, status=404)
 
-    return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/plain")
+    return web.Response(text=html, content_type="text/plain")
+
+
+def _read_page(manifest, page) -> str | None:
+    path = (manifest.path / page.entry).resolve()
+    # The manifest parser rejects escaping paths, but a symlink placed inside
+    # the plugin folder could still point outside it.
+    if not path.is_relative_to(manifest.path.resolve()) or not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8")
 
 # ---------------------------------------------------------------------
 
@@ -602,6 +614,67 @@ async def handle_plugin_endpoint(request):
     return result
 
 
+# PUBLIC PAGES
+# What the dashboard passes on from people who are not signed in. A page that is
+# off, missing or not trusted gets the same answer as one that never existed.
+async def _requested_public_page(request):
+    """The plugin id, server and page of a request; 404 unless the page is on."""
+    plugin_id = request.match_info["plugin_id"]
+    guild_id = requested_guild(request.headers.get(GUILD_HEADER))
+    page = bot.plugins.public_page_of(plugin_id, guild_id)
+    if page is None or not await public_pages.is_on(plugin_id, guild_id):
+        raise web.HTTPNotFound(
+            text=json.dumps({"status": "error", "message": "No such page"}), content_type="application/json"
+        )
+    return plugin_id, guild_id, page
+
+
+async def handle_public_page(request):
+    plugin_id, guild_id, page = await _requested_public_page(request)
+    html = _read_page(bot.plugins.loaded[plugin_id].manifest, page)
+    if html is None:
+        return web.json_response({"status": "error", "message": "Page file is missing"}, status=404)
+
+    guild = bot.get_guild(guild_id) if guild_id else next(iter(bot.guilds), None)
+    return web.json_response({
+        "html": html,
+        "title": page.title,
+        "ui": page.ui,
+        "server": {"id": str(guild.id), "name": guild.name, "is_main": guild_id is None} if guild else None,
+    })
+
+
+async def handle_public_endpoint(request):
+    plugin_id, _, _ = await _requested_public_page(request)
+    path = "/" + request.match_info["tail"]
+    handler = plugin_endpoints.lookup_public(plugin_id, path)
+    if handler is None:
+        return web.json_response({"status": "error", "message": "No such page"}, status=404)
+
+    try:
+        result = await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception:
+        # What went wrong is for the log, not for strangers.
+        logging.exception("Public endpoint %s of %s failed", path, plugin_id)
+        return web.json_response({"status": "error", "message": "Something went wrong."}, status=500)
+    return web.json_response(result) if isinstance(result, dict) else result
+
+
+async def handle_toggle_public_page(request):
+    data = await request.json()
+    plugin_id, enabled = data.get("plugin"), bool(data.get("enabled"))
+    guild_id = requested_guild(data.get("guild"))
+
+    if enabled and bot.plugins.public_page_of(plugin_id, guild_id) is None:
+        return web.json_response(
+            {"status": "error", "message": "This plugin has no public page, or is not running here."}, status=409
+        )
+    await public_pages.switch(plugin_id, guild_id, enabled)
+    return web.json_response({"status": "ok"})
+
+
 async def handle_list_plugin_endpoints(request):
     return web.json_response({"status": "ok", "endpoints": plugin_endpoints.declared()})
 
@@ -623,6 +696,7 @@ async def start_internal_api():
     app.router.add_post("/internal/plugins/toggle", handle_toggle_plugin)
     app.router.add_post("/internal/plugins/reload", handle_reload_plugin)
     app.router.add_post("/internal/plugins/settings", handle_plugin_settings)
+    app.router.add_post("/internal/plugins/public", handle_toggle_public_page)
     app.router.add_get("/internal/plugins/image", handle_setting_image)
     app.router.add_get("/internal/sources", handle_sources)
     app.router.add_post("/internal/sources/add", handle_add_source)
@@ -637,6 +711,8 @@ async def start_internal_api():
     app.router.add_get("/internal/guild/options", handle_guild_options)
     app.router.add_get("/internal/plugin-pages", handle_list_plugin_pages)
     app.router.add_get("/internal/plugin-page/{plugin_id}", handle_plugin_page)
+    app.router.add_get("/internal/public/{plugin_id}/page", handle_public_page)
+    app.router.add_get("/internal/public/{plugin_id}/data/{tail:.*}", handle_public_endpoint)
     app.router.add_route("*", "/internal/plugin/{plugin_id}/{tail:.*}", handle_plugin_endpoint)
     # This API is only polled internally (e.g. every few seconds by the dashboard's
     # stats tab) — per-request access logs here are just noise in the log file.

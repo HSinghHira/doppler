@@ -8,6 +8,11 @@ much less often than the bot around it.
 
 ### Added
 
+- Public pages, such as a leaderboard, that anyone with the link can open without
+  logging in. They are read-only, limited in how often they can be loaded, and off
+  until an owner turns one on under the plugin on the Plugins page. Plugins offer one
+  with plugin API 2.6: `public_page` and `ctx.add_public_endpoint()`. All others keep
+  working unchanged. Update the bot and the dashboard together, as `make update` does.
 - An Activity page, linked from the home page and each bot's sidebar, says who changed
   what in the dashboard and when. It can be filtered by person and bot, and is for
   owners only. Tokens, keys and texts are never in it, only that they changed. Plugins

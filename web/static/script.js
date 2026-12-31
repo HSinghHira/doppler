@@ -829,6 +829,21 @@ function renderPluginCard(plugin) {
            </div>`
         : '';
 
+    const page = plugin.public_page;
+    const publicPage = !page ? '' : `
+        <div class="flex items-center justify-between gap-4 px-4 sm:px-5 py-3 border-t border-[#3f4147]">
+            <div class="min-w-0 text-xs text-gray-400">
+                <p class="font-semibold text-gray-200">🌐 Public page: ${escapeHtml(page.title)}</p>
+                ${page.on
+                    ? `<p class="mt-1 break-all"><a href="${escapeHtml(page.path)}" target="_blank" rel="noopener"
+                           class="text-indigo-400 hover:underline">${escapeHtml(location.origin + page.path)}</a></p>`
+                    : `<p class="mt-1">Off. ${IS_OWNER ? 'When on, anyone' : 'Only an owner can turn it on. Then anyone'} with the link can see it without logging in.</p>`}
+            </div>
+            ${IS_OWNER ? `<input type="checkbox" ${page.on ? 'checked' : ''} class="switch shrink-0"
+                data-run="public:${plugin.id}" data-act="public" aria-label="Public page of ${escapeHtml(plugin.name)}"
+                onchange="togglePublicPage('${plugin.id}', this)">` : ''}
+        </div>`;
+
     const note = !elsewhere ? ''
         : !plugin.per_server ? 'Only works in the main server.'
         : !plugin.enabled ? 'Turned off for the whole bot. Turn it on in the main server first.'
@@ -874,6 +889,7 @@ function renderPluginCard(plugin) {
         </div>
         ${error}
         ${body}
+        ${publicPage}
     </div>`;
 }
 
@@ -925,6 +941,12 @@ function togglePlugin(pluginId, control) {
     const enabled = control.checked;
     DopplerUI.run(control, () => changePlugin('toggle', { plugin: pluginId, enabled, guild: selectedGuild }),
         { done: `${pluginId} ${enabled ? 'enabled' : 'disabled'}${selectedGuild ? ` in ${selectedServerName()}` : ''}.` });
+}
+
+function togglePublicPage(pluginId, control) {
+    const enabled = control.checked;
+    DopplerUI.run(control, () => changePlugin('public', { plugin: pluginId, enabled, guild: selectedGuild }),
+        { done: enabled ? 'The page is public. Share its link with anyone.' : 'The page is no longer public.' });
 }
 
 function reloadPlugin(pluginId, button) {

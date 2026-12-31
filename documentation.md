@@ -15,6 +15,7 @@ install actually implements shown in the header.
 - [Several servers](#several-servers)
 - [Several bots](#several-bots)
 - [Pages](#pages)
+- [Public pages](#public-pages)
 - [Sidecar services](#sidecar-services)
 - [Publishing](#publishing)
 - [What plugins may do](#what-plugins-may-do)
@@ -110,6 +111,7 @@ without importing its Python.
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
 | `per_server` | no | Whether the plugin can serve several servers, each with its own settings. Defaults to false, which keeps it in the main server — see [Several servers](#several-servers). Since API 2.4. |
 | `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
+| `public_page` | no | A page anyone may open without logging in, once an owner turns it on — see [Public pages](#public-pages). Same fields as `page`. Since API 2.6. |
 | `services` | no | Sidecar containers — see [Sidecar services](#sidecar-services). |
 
 ### Version compatibility
@@ -126,6 +128,7 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
+| 2.6 | Pages without a login: `public_page`, `ctx.add_public_endpoint()` |
 | 2.6 | Settings: `channels`, `categories`, `roles`, `color` and `image` types, and `section`. Uploads up to 15 MB, and files in `doppler.call()` |
 | 2.6 | Members' online status and activity: `ctx.can_see_presence` |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
@@ -309,6 +312,11 @@ self.ctx.add_endpoint("GET", "/items", self.list_items)
 > with the operator's session attached, so it is not granted to code whose
 > author has not been vouched for. Raises `PermissionError` otherwise — catch it
 > and carry on if the rest of your plugin works without the page.
+
+### `ctx.add_public_endpoint(path, handler)`
+
+*Since plugin API 2.6.* Something your public page can read, without a login. See
+[Public pages](#public-pages).
 
 ### `ctx.request_user(request)`
 
@@ -594,6 +602,60 @@ its own `data-act` so the spinner returns to the right one.
 > **Trusted sources only**, for the same reason as `ctx.add_endpoint`: the page
 > is rendered by the dashboard for a logged-in operator. A plugin from an
 > untrusted source keeps its settings form and simply gets no page.
+
+## Public pages
+
+*Since plugin API 2.6.* A page for people who are not signed in, such as a
+leaderboard. Declare it in the manifest, with the same fields as `page`:
+
+```json
+"api_version": "2.6",
+"public_page": { "title": "Leaderboard", "entry": "public.html", "icon": "🏆", "ui": true }
+```
+
+Declaring it publishes nothing. An owner turns it on under your plugin on the
+Plugins page, for each server separately, and gets the link to share. It goes away
+while the plugin is off.
+
+The page reads its data from endpoints of its own:
+
+```python
+async def setup(self):
+    self.ctx.add_public_endpoint("/leaderboard", self.leaderboard)
+
+async def leaderboard(self, request):
+    guild = self.ctx.request_guild(request)
+    if guild is None:
+        return {"members": []}
+    return {"members": await self.top_members(guild.id)}
+```
+
+```js
+const { members } = await doppler.call('GET', '/leaderboard?page=1');
+```
+
+What you registered with `ctx.add_endpoint` is **not** reachable from it. If both
+pages need the same data, register the handler with both.
+
+- **Everyone can read what a public endpoint returns**, also without your page. Pick
+  each field on purpose, and leave out what members would not expect to be public.
+- **Only read.** Requests are always `GET`, without a body, and a handler must not
+  change anything. `ctx.request_user(request)` is always `None`, which does not mean
+  that login is not set up, so never decide on it what someone may do.
+- **Do not trust the query.** `request.query` comes from strangers. Check numbers and
+  limit how much one request can ask for.
+- **Answers are reused for 15 seconds** for everyone who asks for the same address.
+  A visitor who asks too often gets an error, which `doppler.call` rejects with.
+- An error in a handler goes to the log. The visitor only sees "Something went wrong."
+
+In the page, `doppler.bot()`, `doppler.server()` and, with `"ui": true`, `doppler.ui`
+work as they do in a dashboard page. `doppler.user()` is always `null`, and
+`doppler.isPublic` is `true`, so one file can serve as both pages. The page opens in a
+tab of its own, on an opaque origin: no cookies, no `localStorage`, and no form
+submits or `confirm()`. Use a button's click event instead of a form's submit.
+Names are free text, so put them in the page with `textContent`.
+
+> **Trusted sources only**, as for `ctx.add_endpoint`.
 
 ## Sidecar services
 
