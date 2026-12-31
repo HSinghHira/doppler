@@ -183,6 +183,11 @@ could mark its own source trusted, and if it could write `plugins/` it could
 overwrite a trusted plugin's code. Both are enforced by the mount, not by a
 check in the code — a plugin trying it gets `Read-only file system`.
 
+Asking the broker to do it does not work either. Adding, trusting or removing a source,
+installing plugins and approving packages take a token that only the dashboard can
+read. From the bot container, the broker accepts only what plugins need: generated
+text, and starting and stopping sidecars.
+
 ### Sidecar containers
 
 A plugin that needs a service of its own — the music plugin needs Lavalink —
@@ -381,6 +386,7 @@ Each bot has a **Backup** section under Settings.
 | `YOUTUBE_OAUTH_REFRESH_TOKEN` | No | Optional, for YouTube playback on the main bot; fill in via the dashboard's Music settings, separately for each added bot |
 | `DISCORD_CLIENT_SECRET` | Yes | From the Developer Portal application's OAuth2 page. Normally entered during first-run setup rather than by hand |
 | `SESSION_SECRET_KEY` | No | Generated and saved automatically on first run; don't set it yourself |
+| `DASHBOARD_LOGIN_REQUIRED` | No | Saved automatically once logging in to the dashboard is set up, so that it stays required; don't set it yourself |
 
 Everything else — which plugins are installed and enabled, their settings, the AI provider and its key, music worker bot tokens — lives in the SQLite database (`savedata/bot.db`, or `savedata/bots/<application id>/bot.db` for an added bot) and the broker's store, and is edited entirely through the web dashboard. Embed templates and their uploaded images are stored in `savedata/embeds/`.
 

@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import secrets
+from contextlib import asynccontextmanager
 import tempfile
 import time
 import httpx
@@ -97,7 +98,17 @@ async def authorize(connection: HTTPConnection) -> Access | None:
 
 CurrentAccess = Annotated[Access, Depends(authorize)]
 
-app = FastAPI(title="Bot Dashboard", dependencies=[Depends(authorize)])
+@asynccontextmanager
+async def lifespan(_app):
+    try:
+        # Remembered from the start, not from whenever the first visitor comes.
+        await is_login_configured()
+    except Exception:
+        logging.exception("Could not check whether logging in is required.")
+    yield
+
+
+app = FastAPI(title="Bot Dashboard", dependencies=[Depends(authorize)], lifespan=lifespan)
 
 # ---------------------------------------------------------------------
 
@@ -251,11 +262,22 @@ def is_setup_complete() -> bool:
 # ownership/Administrator against), and a Client Secret. Until then the
 # dashboard stays open, so a fresh install can never lock itself out of the
 # very settings page that configures this.
+#
+# It never opens again after that. The home guild is in the bot's database, where
+# a plugin could clear it, so .env, which plugins cannot reach, remembers.
+LOGIN_REQUIRED = "DASHBOARD_LOGIN_REQUIRED"
+
+
 async def is_login_configured() -> bool:
     if not os.getenv("DISCORD_BOT_TOKEN") or not os.getenv("DISCORD_CLIENT_SECRET"):
         return False
-    home_guild_id = await get_settings("home_guild_id", "")
-    return bool(home_guild_id)
+    if os.getenv(LOGIN_REQUIRED):
+        return True
+    if not await get_settings("home_guild_id", ""):
+        return False
+    update_env_file(LOGIN_REQUIRED, "1")
+    os.environ[LOGIN_REQUIRED] = "1"
+    return True
 
 
 # Whether Discord says that someone owns or administers the main server: what the
@@ -1197,6 +1219,9 @@ async def save_settings(bot: CurrentBot, request: Request, record: Record):
 
 # The bot process owns the plugin registry -- it is the one that imports the
 # code and holds the running instances -- so the dashboard only proxies to it.
+# Sources, installs and approvals go to the broker directly, with a token that
+# plugins cannot read. It must never be sent to a bot.
+BROKER_TOKEN_FILE = Path("/access/token")
 BROKER_API = os.getenv("BROKER_URL", "http://doppler_service_broker:8002")
 
 
@@ -1241,7 +1266,12 @@ async def _tell_other_bots(origin: BotInstance, path: str, payload: dict) -> Non
 async def _call_broker(method: str, path: str, payload: dict | None = None, timeout: float = 60.0) -> dict:
     """Talk to the broker directly; see BROKER_API above for why."""
     try:
-        async with httpx.AsyncClient() as client:
+        # Read every time, because it changes when the broker restarts.
+        headers = {"X-Doppler-Dashboard": BROKER_TOKEN_FILE.read_text(encoding="utf-8")}
+    except OSError:
+        headers = {}  # the broker says no to what needs it
+    try:
+        async with httpx.AsyncClient(headers=headers) as client:
             if method == "GET":
                 response = await client.get(f"{BROKER_API}{path}", timeout=15.0)
             else:
@@ -1493,33 +1523,33 @@ class InstallPayload(BaseModel):
 
 
 @bot_router.get("/api/plugins/sources")
-async def list_sources(bot: CurrentBot):
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/sources"))
+async def list_sources():
+    return JSONResponse(await _call_broker("GET", "/sources"))
 
 
 @bot_router.get("/api/plugins/catalog")
-async def plugin_catalog(bot: CurrentBot, cached: bool = False):
+async def plugin_catalog(cached: bool = False):
     """Everything the configured sources offer, with install state, trust and updates."""
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/catalog", {"cached": "1"} if cached else None))
+    return JSONResponse(await _call_broker("GET", "/catalog?cached=1" if cached else "/catalog"))
 
 
 @bot_router.post("/api/plugins/sources/add")
 async def add_source(bot: CurrentBot, payload: SourcePayload, record: Record):
-    answer = await _call_bot(bot, "POST", "/internal/sources/add", payload.model_dump())
+    answer = await _call_broker("POST", "/sources/add", payload.model_dump())
     record(f"Added the plugin source {payload.name}", [f"{payload.repo}, branch {payload.branch}"], bot=bot)
     return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/sources/trust")
 async def trust_source(bot: CurrentBot, payload: SourceTrustPayload, record: Record):
-    answer = await _call_bot(bot, "POST", "/internal/sources/trust", payload.model_dump())
+    answer = await _call_broker("POST", "/sources/trust", payload.model_dump())
     record(f"{'Trusted' if payload.trusted else 'Stopped trusting'} the plugin source {payload.name}", bot=bot)
     return JSONResponse(answer)
 
 
 @bot_router.post("/api/plugins/sources/remove")
 async def remove_source(bot: CurrentBot, payload: SourceTrustPayload, record: Record):
-    answer = await _call_bot(bot, "POST", "/internal/sources/remove", {"name": payload.name})
+    answer = await _call_broker("POST", "/sources/remove", {"name": payload.name})
     record(f"Removed the plugin source {payload.name}", bot=bot)
     return JSONResponse(answer)
 
@@ -1527,13 +1557,15 @@ async def remove_source(bot: CurrentBot, payload: SourceTrustPayload, record: Re
 @bot_router.post("/api/plugins/install")
 async def install_plugin(bot: CurrentBot, payload: InstallPayload, record: Record):
     before = _installed(payload.plugin)
-    result = await _call_bot(bot, "POST", "/internal/plugins/install", payload.model_dump(), timeout=300.0)
+    await _call_broker("POST", "/plugins/install", payload.model_dump(), timeout=300.0)
     after = _installed(payload.plugin)
     versions = [m.version for m in (before, after) if m]
     record(f"{'Updated' if before else 'Installed'} {_plugin_name(payload.plugin)}",
            [f"Version {' → '.join(dict.fromkeys(versions))}"] * bool(versions) + [f"From {payload.source}"], bot=bot)
     await _tell_other_bots(bot, "/internal/plugins/installed-elsewhere", {"plugin": payload.plugin})
-    return JSONResponse(result)
+    return JSONResponse(await _call_bot(
+        bot, "POST", "/internal/plugins/installed", {"plugin": payload.plugin}, timeout=60.0
+    ))
 
 
 def _core_packages() -> dict[str, str]:
@@ -1571,9 +1603,11 @@ async def approve_packages(bot: CurrentBot, payload: ApprovePackagesPayload, rec
 async def uninstall_plugin(bot: CurrentBot, payload: PluginActionPayload, record: Record):
     name = _plugin_name(payload.plugin)
     # The files are shared, so every bot has to stop running them first.
+    await _call_bot(bot, "POST", "/internal/plugins/unload", {"plugin": payload.plugin}, timeout=60.0)
     await _tell_other_bots(bot, "/internal/plugins/unload", {"plugin": payload.plugin})
-    result = await _call_bot(bot, "POST", "/internal/plugins/uninstall", {"plugin": payload.plugin})
+    result = await _call_broker("POST", "/plugins/uninstall", {"plugin": payload.plugin})
     record(f"Uninstalled {name}", bot=bot)
+    await _call_bot(bot, "POST", "/internal/plugins/rescan")
     await _tell_other_bots(bot, "/internal/plugins/rescan", {})
     return JSONResponse(result)
 

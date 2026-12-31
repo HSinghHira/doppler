@@ -1,7 +1,6 @@
 import discord
 import asyncio
 import hashlib
-import httpx
 import json
 import os
 import logging
@@ -422,54 +421,12 @@ async def handle_plugin_settings(request):
 # ---------------------------------------------------------------------
 
 # PLUGIN SOURCES AND INSTALLATION
-# The broker owns the trust configuration and the plugins directory -- both are
-# read-only in this container -- so everything here is a pass-through. The bot
-# adds only what the broker cannot know: reloading its own registry afterwards.
-BROKER_URL = os.getenv("BROKER_URL", "http://doppler_service_broker:8002")
-
-
-async def _call_broker(method: str, path: str, payload=None):
-    try:
-        async with httpx.AsyncClient() as client:
-            if method == "GET":
-                response = await client.get(f"{BROKER_URL}{path}", timeout=60.0)
-            else:
-                response = await client.post(f"{BROKER_URL}{path}", json=payload or {}, timeout=300.0)
-    except Exception as e:
-        return web.json_response(
-            {"status": "error", "message": f"Service broker is not reachable: {e}"}, status=503
-        )
-
-    return web.json_response(response.json(), status=response.status_code)
-
-
-async def handle_sources(request):
-    return await _call_broker("GET", "/sources")
-
-
-async def handle_catalog(request):
-    return await _call_broker("GET", "/catalog?cached=1" if request.query.get("cached") == "1" else "/catalog")
-
-
-async def handle_add_source(request):
-    return await _call_broker("POST", "/sources/add", await request.json())
-
-
-async def handle_trust_source(request):
-    return await _call_broker("POST", "/sources/trust", await request.json())
-
-
-async def handle_remove_source(request):
-    return await _call_broker("POST", "/sources/remove", await request.json())
-
-
-async def handle_install_plugin(request):
-    data = await request.json()
-    response = await _call_broker("POST", "/plugins/install", data)
-    if response.status != 200:
-        return response
-
-    plugin_id = data.get("plugin")
+# The plugins directory is read-only here. The dashboard asks the broker to install
+# or remove a plugin, and then tells every bot with the calls below. The bot has no
+# part in it, because the broker cannot tell the bot from a plugin running in it.
+async def handle_plugin_installed(request):
+    """Installed or updated through this bot's dashboard."""
+    plugin_id = (await request.json()).get("plugin")
     bot.plugins.discover()
 
     if plugin_id in bot.plugins.loaded:
@@ -499,7 +456,7 @@ async def handle_install_plugin(request):
 
 
 # The plugins folder is shared, so a change made through one bot reaches the
-# others too. The dashboard tells them with these.
+# others too.
 async def handle_plugin_installed_elsewhere(request):
     await bot.plugins.adopt_shared_install((await request.json()).get("plugin"))
     schedule_sync()
@@ -526,20 +483,6 @@ async def handle_unload_plugin(request):
     await public_pages.forget(plugin_id)
     return web.json_response({"status": "ok"})
 
-
-async def handle_uninstall_plugin(request):
-    data = await request.json()
-    plugin_id = data.get("plugin")
-
-    # Unload first: the code has to stop running before its files disappear.
-    await bot.plugins.unload(plugin_id, stop_services=True)
-
-    response = await _call_broker("POST", "/plugins/uninstall", data)
-    if response.status == 200:
-        await public_pages.forget(plugin_id)
-    bot.plugins.discover()
-    schedule_sync()
-    return response
 
 # ---------------------------------------------------------------------
 
@@ -731,13 +674,7 @@ async def start_internal_api():
     app.router.add_post("/internal/plugins/settings", handle_plugin_settings)
     app.router.add_post("/internal/plugins/public", handle_toggle_public_page)
     app.router.add_get("/internal/plugins/image", handle_setting_image)
-    app.router.add_get("/internal/sources", handle_sources)
-    app.router.add_post("/internal/sources/add", handle_add_source)
-    app.router.add_post("/internal/sources/trust", handle_trust_source)
-    app.router.add_post("/internal/sources/remove", handle_remove_source)
-    app.router.add_get("/internal/catalog", handle_catalog)
-    app.router.add_post("/internal/plugins/install", handle_install_plugin)
-    app.router.add_post("/internal/plugins/uninstall", handle_uninstall_plugin)
+    app.router.add_post("/internal/plugins/installed", handle_plugin_installed)
     app.router.add_post("/internal/plugins/installed-elsewhere", handle_plugin_installed_elsewhere)
     app.router.add_post("/internal/plugins/packages-changed", handle_plugin_packages_changed)
     app.router.add_post("/internal/plugins/unload", handle_unload_plugin)

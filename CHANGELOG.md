@@ -95,6 +95,11 @@ much less often than the bot around it.
 
 ### Fixed
 
+- A plugin could trust its own source, install other plugins or approve packages by
+  asking the broker, which did not check who was asking. Only the dashboard can now.
+- A plugin could open the dashboard to everyone by clearing the main server in the
+  bot's database. Once logging in is set up, it stays required. `.env` remembers this
+  as `DASHBOARD_LOGIN_REQUIRED`.
 - Plugins could read the AI keys, because the bot container was given the whole
   project folder, `secrets/` included. They could also change the dashboard's code and
   other files that run outside the bot. The bot now only gets its own code and the
