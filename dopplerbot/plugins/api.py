@@ -485,6 +485,15 @@ class PluginContext:
         return self.bot.plugins.is_active(self.id, int(getattr(guild, "id", guild)))
 
     @property
+    def can_see_presence(self) -> bool:
+        """Whether members' online status and activity are known.
+
+        Off unless the operator switched it on. While it is off every member looks
+        offline and without activities, and on_presence_update is never called.
+        """
+        return self.bot.intents.presences
+
+    @property
     def guilds(self) -> list[discord.Guild]:
         """The servers this plugin is on in, the main one first.
 

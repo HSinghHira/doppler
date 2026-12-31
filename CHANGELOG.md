@@ -24,6 +24,12 @@ much less often than the bot around it.
 - A bot can be in several servers, each with its own plugin switches and settings.
   It is off by default, under Settings → Servers, and then nothing changes: the bot
   leaves every server but its main one. Plugins start turned off in a new server.
+- A switch under Settings → Main Settings lets a bot and its plugins see members'
+  online status and activity. It is off by default and also needs the Presence Intent
+  in Discord's Developer Portal. That is checked first, so it cannot keep the bot
+  offline.
+- Plugin API 2.6: `ctx.can_see_presence` tells a plugin whether that switch is on. All
+  others keep working unchanged.
 - Plugin API 2.5: `ctx.request_user()` tells a plugin's endpoint who is signed in,
   and `doppler.user()` tells its page, so an action can show a name instead of
   "Dashboard". Plugins have to be updated to use it; all others keep working
