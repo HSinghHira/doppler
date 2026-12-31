@@ -26,6 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 from utils.i18n import get_translations
+from web import discord_profile
 
 from dopplerbot import __version__ as DOPPLER_VERSION
 from dopplerbot import backup, instances
@@ -307,11 +308,15 @@ async def get_bot_info(bot: BotInstance = MAIN_BOT) -> dict:
     if data is None:
         return dict(value) if value else unknown
 
-    return dict(_remember(key, {
-        "username": data.get("username", "Discord Bot"),
-        "global_name": data.get("global_name") or data.get("username"),
-        "avatar_url": _avatar_url(data.get("id"), data.get("avatar")),
-    }))
+    return dict(_remember_bot(bot, data))
+
+
+def _remember_bot(bot: BotInstance, user: dict) -> dict:
+    return _remember(f"bot:{bot.id}", {
+        "username": user.get("username", "Discord Bot"),
+        "global_name": user.get("global_name") or user.get("username"),
+        "avatar_url": _avatar_url(user.get("id"), user.get("avatar")),
+    })
 
 
 def forget_identities() -> None:
@@ -786,6 +791,58 @@ async def save_new_key(
 async def api_get_settings(bot: CurrentBot, category: str):
     settings = await get_settings_by_category(category, bot_id=bot.id)
     return JSONResponse(settings)
+
+# ---------------------------------------------------------------------
+
+# THE BOT'S PROFILE ON DISCORD
+class ProfilePayload(BaseModel):
+    # Only what is being changed is sent. Images are data URIs, which is the form
+    # Discord takes them in; null removes the one there is.
+    username: str | None = None
+    description: str | None = None
+    avatar: str | None = None
+    banner: str | None = None
+
+
+async def _profile_token(bot: BotInstance) -> str:
+    token = await bot_token(bot)
+    if not token:
+        raise HTTPException(status_code=400, detail="This bot has no token yet. Enter one under API & System.")
+    return token
+
+
+@bot_router.get("/api/profile")
+async def get_profile(bot: CurrentBot):
+    try:
+        user, profile = await discord_profile.read(await _profile_token(bot))
+    except discord_profile.DiscordError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+    _remember_bot(bot, user)
+    return JSONResponse(profile)
+
+
+@bot_router.post("/api/profile")
+async def save_profile(bot: CurrentBot, payload: ProfilePayload):
+    """Answers with what was saved and, field by field, what Discord refused."""
+    token = await _profile_token(bot)
+    changes, refused = payload.model_dump(exclude_unset=True), {}
+
+    for field in ("username", "description"):
+        if field in changes:
+            changes[field] = (changes[field] or "").strip()
+    for field in ("avatar", "banner"):
+        problem = discord_profile.check_image(changes[field]) if changes.get(field) is not None else None
+        if problem:
+            refused[field] = problem
+            del changes[field]
+
+    user, saved, errors = await discord_profile.save(token, changes)
+    if user is not None:
+        info = _remember_bot(bot, user)
+        # What the home page falls back to while Discord cannot be asked.
+        if not bot.is_main:
+            instances.update(bot.id, name=info["global_name"])
+    return JSONResponse({"saved": saved, "errors": {**refused, **errors}})
 
 # ---------------------------------------------------------------------
 

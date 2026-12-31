@@ -38,7 +38,7 @@
             class="w-11 h-11 shrink-0 rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">☰</button>
         <div class="min-w-0 leading-tight">
             <p id="topbarTitle" class="font-bold text-white truncate">{{ t.main.dashboard }}</p>
-            <p class="text-xs text-gray-400 truncate">{{ bot.global_name }}</p>
+            <p data-bot-name class="text-xs text-gray-400 truncate">{{ bot.global_name }}</p>
         </div>
     </header>
 
@@ -53,8 +53,8 @@
                     class="nav-close w-11 h-11 shrink-0 items-center justify-center rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">×</button>
             </div>
             <div class="flex items-center gap-2.5 px-3 pb-1">
-                {{ avatar(bot.avatar_url, bot.global_name or bot.username, 'bg-indigo-600') }}
-                <span class="font-bold text-white min-w-0 break-words">{{ bot.global_name }}</span>
+                <span id="navBotAvatar" class="shrink-0">{{ avatar(bot.avatar_url, bot.global_name or bot.username, 'bg-indigo-600') }}</span>
+                <span data-bot-name class="font-bold text-white min-w-0 break-words">{{ bot.global_name }}</span>
             </div>
         </div>
 
@@ -251,6 +251,9 @@
                     <button type="button" onclick="switchSettingsCategory('Main')" id="cat-btn-Main" class="seg-btn" aria-pressed="true">
                         {{ t.settings.tab1 }}
                     </button>
+                    <button type="button" onclick="switchSettingsCategory('Profile')" id="cat-btn-Profile" class="seg-btn" aria-pressed="false">
+                        {{ t.settings.tab_profile }}
+                    </button>
                     <button type="button" onclick="switchSettingsCategory('AI')" id="cat-btn-AI" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab_providers }}
                     </button>
@@ -285,6 +288,79 @@
                         {{ t.settings.main_settings.save }}
                     </button>
                 </div>
+            </form>
+
+            <!-- Category: PROFILE -->
+            <!-- Filled from /api/profile when it is opened; see profile.js. -->
+            <form id="form-settings-Profile"
+                class="settings-form hidden bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
+                <div class="border-b border-[#3f4147] pb-3">
+                    <h3 class="text-xs font-bold text-gray-200 uppercase tracking-wider">{{ t.settings.profile.title }}</h3>
+                    <p class="text-xs text-gray-400 mt-1">{{ t.settings.profile.description }}</p>
+                </div>
+
+                <div id="profileStatus" role="status" class="text-sm text-gray-400"></div>
+
+                <fieldset id="profileFields" class="hidden grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+                    <div class="min-w-0 space-y-5">
+                        <div>
+                            <label for="profile_username" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.profile.name }}</label>
+                            <input type="text" id="profile_username" required minlength="2" maxlength="32" autocomplete="off"
+                                aria-describedby="profile_username_error profile_username_hint"
+                                class="w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white focus:outline-none focus:border-indigo-500 transition">
+                            <p id="profile_username_error" class="field-error"></p>
+                            <p id="profile_username_hint" class="text-[11px] text-gray-400 mt-1">{{ t.settings.profile.name_hint }}</p>
+                        </div>
+
+                        <div>
+                            <label for="profile_description" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.profile.about }}</label>
+                            <textarea id="profile_description" rows="5" maxlength="400"
+                                aria-describedby="profile_description_error profile_description_hint"
+                                class="w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white focus:outline-none focus:border-indigo-500 transition"></textarea>
+                            <p id="profile_description_error" class="field-error"></p>
+                            <p id="profile_description_hint" class="text-[11px] text-gray-400 mt-1 flex justify-between gap-4">
+                                <span>{{ t.settings.profile.about_hint }}</span><span id="profileCount" class="shrink-0"></span>
+                            </p>
+                        </div>
+
+                        {% for kind, label, hint in [
+                            ('avatar', t.settings.profile.picture, t.settings.profile.picture_hint),
+                            ('banner', t.settings.profile.banner, t.settings.profile.banner_hint),
+                        ] %}
+                        <div role="group" aria-labelledby="profile_{{ kind }}_label">
+                            <span id="profile_{{ kind }}_label" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ label }}</span>
+                            <div class="flex flex-wrap gap-2">
+                                <input type="file" id="profile_{{ kind }}" data-image="{{ kind }}" accept="image/png,image/jpeg,image/gif" class="hidden" tabindex="-1" aria-hidden="true">
+                                <button type="button" data-choose="{{ kind }}" aria-describedby="profile_{{ kind }}_error"
+                                    class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-sm">{{ t.settings.profile.choose }}</button>
+                                <button type="button" data-remove="{{ kind }}"
+                                    class="text-gray-400 hover:text-red-400 hover:bg-[#35373c] font-semibold px-3 py-2 rounded transition text-sm">{{ t.settings.profile.remove }}</button>
+                            </div>
+                            <p id="profile_{{ kind }}_error" class="field-error"></p>
+                            <p class="text-[11px] text-gray-400 mt-1">{{ hint }}</p>
+                        </div>
+                        {% endfor %}
+                    </div>
+
+                    <div class="min-w-0">
+                        <span class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.profile.preview }}</span>
+                        <div class="profile-card">
+                            <div id="previewBanner" class="profile-banner"></div>
+                            <div id="previewAvatar" class="profile-avatar"></div>
+                            <div class="p-4 pt-2">
+                                <p id="previewName" class="text-lg font-bold text-white break-words"></p>
+                                <p id="previewAbout" class="mt-2 text-sm text-gray-300 whitespace-pre-wrap break-words"></p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-2 lg:col-span-2">
+                        <button type="submit" id="profileSave" data-run="profile" data-act="save"
+                            class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm">{{ t.settings.profile.save }}</button>
+                        <button type="button" id="profileUndo" data-run="profile" data-act="undo"
+                            class="text-gray-300 hover:bg-[#35373c] font-semibold px-4 py-2 rounded transition text-sm">{{ t.settings.profile.undo }}</button>
+                    </div>
+                </fieldset>
             </form>
 
             <!-- Category: PROVIDERS -->
@@ -444,6 +520,7 @@
 
     <script src="{{ static_url('feedback.js') }}"></script>
     <script src="{{ static_url('common.js') }}"></script>
+    <script src="{{ static_url('profile.js') }}"></script>
     <script src="{{ static_url('script.js') }}"></script>
 </body>
 

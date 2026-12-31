@@ -8,6 +8,9 @@ much less often than the bot around it.
 
 ### Added
 
+- A bot's name, picture, banner and description can be changed under **Settings →
+  Profile**, with a preview. Discord limits how often a name can change; that is
+  shown next to the name, and the other changes are still saved.
 - A home page listing every bot, where bots are added, started, stopped,
   restarted and removed. One install can now run several, each with its own
   server, plugin settings, sidecar containers and log. A bot's dashboard is at

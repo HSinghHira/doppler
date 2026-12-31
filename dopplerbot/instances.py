@@ -138,7 +138,8 @@ def add(bot_id: str, name: str) -> BotInstance:
     return bot
 
 
-def update(bot_id: str, *, enabled: bool | None = None, restart: bool = False) -> BotInstance:
+def update(bot_id: str, *, enabled: bool | None = None, restart: bool = False,
+           name: str | None = None) -> BotInstance:
     bots = load_added()
     bot = next((b for b in bots if b.id == bot_id), None)
     if bot is None:
@@ -148,6 +149,8 @@ def update(bot_id: str, *, enabled: bool | None = None, restart: bool = False) -
         bot.enabled = enabled
     if restart:
         bot.revision += 1
+    if name is not None:
+        bot.name = name
     _save(bots)
     return bot
 

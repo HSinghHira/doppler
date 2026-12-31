@@ -235,6 +235,7 @@ function switchSettingsCategory(catName) {
     pressOnly('#tab-settings .seg-btn', `cat-btn-${catName}`);
 
     if (catName === 'AI') loadProviders();
+    if (catName === 'Profile') loadProfile();
     if (catName === 'Backup') loadBackupStatus();
 }
 
