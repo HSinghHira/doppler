@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Version of the plugin API this bot implements. A plugin declares the API
 # version it was written against; see is_api_compatible() for the rule.
-CURRENT_API_VERSION = "2.1"
+CURRENT_API_VERSION = "2.3"
 
 MANIFEST_FILENAME = "plugin.json"
 
@@ -41,9 +41,12 @@ class PagePlugin:
     title: str
     entry: str
     icon: str = "🧩"
+    # Whether the dashboard adds its shared styles and doppler.ui to the page.
+    # Opt-in, so a page that brings its own styles never changes underneath.
+    ui: bool = False
 
     def to_dict(self) -> dict:
-        return {"title": self.title, "entry": self.entry, "icon": self.icon}
+        return {"title": self.title, "entry": self.entry, "icon": self.icon, "ui": self.ui}
 
 
 @dataclass(frozen=True)
@@ -278,7 +281,9 @@ def _parse_page(data: dict, plugin_id: str, path: Path | None) -> "PagePlugin | 
     if not title:
         raise PluginManifestError(f"{plugin_id!r}: 'page' declares no title.")
 
-    return PagePlugin(title=title, entry=entry, icon=str(raw.get("icon", "🧩")))
+    return PagePlugin(
+        title=title, entry=entry, icon=str(raw.get("icon", "🧩")), ui=raw.get("ui") is True,
+    )
 
 
 def parse_manifest(data: dict, path: Path | None = None) -> PluginManifest:

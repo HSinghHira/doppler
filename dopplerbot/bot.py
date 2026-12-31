@@ -335,6 +335,9 @@ async def handle_list_plugin_pages(request):
                 "title": page.title,
                 "icon": page.icon,
                 "plugin_name": entry.manifest.name,
+                # The dashboard's menu groups pages by who wrote them.
+                "author": entry.manifest.author,
+                "ui": page.ui,
             })
     return web.json_response({"status": "ok", "pages": pages})
 

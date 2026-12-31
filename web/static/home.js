@@ -1,35 +1,6 @@
 // The home page: every bot this install runs, and adding another.
 
 const REFRESH_MS = 4000;
-const $ = id => document.getElementById(id);
-
-function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-}
-
-async function api(method, url, body) {
-    let res;
-    try {
-        res = await fetch(url, {
-            method,
-            headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-            body: body === undefined ? undefined : JSON.stringify(body),
-        });
-    } catch (e) {
-        throw new Error('Could not reach the dashboard server.');
-    }
-    if (res.status === 401) {
-        window.location.href = '/auth/login';
-        throw new Error('Your session has ended.');
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        throw new Error(typeof data.detail === 'string' ? data.detail : `The server answered with HTTP ${res.status}.`);
-    }
-    return data;
-}
 
 function showError(message) {
     $('homeError').textContent = message || '';
@@ -70,15 +41,15 @@ function renderCard(bot) {
         ? '<span class="text-xs text-gray-400" title="Dashboard logins are checked against this bot\'s server">Main bot</span>'
         : `<div class="flex gap-1">
                ${bot.status === 'stopped'
-                   ? `<button type="button" data-action="start" data-id="${bot.id}" aria-label="Start ${name}" class="${SMALL_BUTTON}">Start</button>`
-                   : `<button type="button" data-action="restart" data-id="${bot.id}" aria-label="Restart ${name}" class="${SMALL_BUTTON}">Restart</button>
-                      <button type="button" data-action="stop" data-id="${bot.id}" aria-label="Stop ${name}" class="${SMALL_BUTTON}">Stop</button>`}
-               <button type="button" data-action="remove" data-id="${bot.id}" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400">Remove</button>
+                   ? `<button type="button" data-act="start" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Start ${name}" class="${SMALL_BUTTON}">Start</button>`
+                   : `<button type="button" data-act="restart" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Restart ${name}" class="${SMALL_BUTTON}">Restart</button>
+                      <button type="button" data-act="stop" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Stop ${name}" class="${SMALL_BUTTON}">Stop</button>`}
+               <button type="button" data-act="remove" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400">Remove</button>
            </div>`;
 
     const invite = bot.invite_url
         ? `<a href="${escapeHtml(bot.invite_url)}" target="_blank" rel="noopener noreferrer"
-               class="text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:underline">Invite to a server ↗</a>`
+               class="inline-block py-3 sm:py-0 text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:underline">Invite to a server ↗</a>`
         : '';
 
     return `
@@ -96,10 +67,10 @@ function renderCard(bot) {
             <p class="text-xs text-gray-400 break-words">${escapeHtml(detailLine(bot))}</p>
             ${invite}
         </div>
-        <div class="flex items-center justify-between gap-2 border-t border-[#3f4147] pt-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#3f4147] pt-4">
             ${controls}
             <a href="/bots/${bot.id}" aria-label="Open ${name}"
-                class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-1.5 rounded transition text-xs">Open</a>
+                class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition text-xs btn inline-flex items-center">Open</a>
         </div>
     </article>`;
 }
@@ -118,30 +89,33 @@ async function refresh() {
     if (html !== lastRendered) {
         $('botGrid').innerHTML = html;
         lastRendered = html;
+        DopplerUI.restore();
     }
 }
 
+const DONE = { start: 'is starting', restart: 'is restarting', stop: 'is stopped', remove: 'was removed' };
+const BUSY = { start: 'Starting...', restart: 'Restarting...', stop: 'Stopping...', remove: 'Removing...' };
+
 $('botGrid').addEventListener('click', async event => {
-    const button = event.target.closest('button[data-action]');
+    const button = event.target.closest('button[data-act]');
     if (!button) return;
 
-    const { action, id } = button.dataset;
+    const { act, id } = button.dataset;
     const bot = bots.find(b => b.id === id);
-    if (action === 'remove' && !confirm(
-        `Remove ${bot ? bot.name : 'this bot'}?\n\nIt goes offline and its token is deleted. ` +
-        'Its settings are kept, and come back if you add the same bot again.'
-    )) return;
+    const name = bot ? bot.name : 'The bot';
+    if (act === 'remove' && !await DopplerUI.confirm({
+        title: `Remove ${name}?`,
+        text: 'It goes offline and its token is deleted. Its settings are kept, and come back if you add the same bot again.',
+        action: 'Remove bot',
+        danger: true,
+    })) return;
 
-    button.disabled = true;
-    try {
-        if (action === 'remove') await api('DELETE', `/api/bots/${id}`);
-        else if (action === 'restart') await api('POST', `/api/bots/${id}/restart`);
-        else await api('POST', `/api/bots/${id}/enabled`, { enabled: action === 'start' });
+    DopplerUI.run(button, async () => {
+        if (act === 'remove') await api('DELETE', `/api/bots/${id}`);
+        else if (act === 'restart') await api('POST', `/api/bots/${id}/restart`);
+        else await api('POST', `/api/bots/${id}/enabled`, { enabled: act === 'start' });
         await refresh();
-    } catch (e) {
-        showError(e.message);
-    }
-    button.disabled = false;
+    }, { busy: BUSY[act], done: `${name} ${DONE[act]}.` });
 });
 
 // ---------------------------------------------------------------------
@@ -169,6 +143,7 @@ $('addForm').addEventListener('submit', async event => {
     const submit = $('addSubmit');
     const label = submit.textContent;
     submit.disabled = true;
+    submit.classList.add('dui-busy');
     submit.textContent = 'Checking with Discord...';
     setAddError('');
 
@@ -191,6 +166,7 @@ $('addForm').addEventListener('submit', async event => {
         setAddError(e.message);
     }
     submit.disabled = false;
+    submit.classList.remove('dui-busy');
     submit.textContent = label;
 });
 

@@ -99,6 +99,22 @@ app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
 templates = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
 
+
+def static_url(name: str) -> str:
+    """A static file's address, which changes whenever the file does.
+
+    Without that a browser may pair a new page with the scripts it kept from
+    before an update.
+    """
+    try:
+        version = int((WEB_DIR / "static" / name).stat().st_mtime)
+    except OSError:
+        version = 0
+    return f"/static/{name}?v={version}"
+
+
+templates.env.globals["static_url"] = static_url
+
 # ---------------------------------------------------------------------
 
 # DASHBOARD LOGIN (Discord OAuth2)

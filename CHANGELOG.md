@@ -14,8 +14,19 @@ much less often than the bot around it.
   `/bots/<id>`; an existing install keeps its data and becomes the main bot.
   Upgrading needs `make update`, since the bot and broker images both change.
 
+- Plugin API 2.3: a plugin page can ask for the dashboard's own buttons, tables,
+  forms and click feedback with `"ui": true`. Existing pages are unchanged.
+- The dashboard works on phones: the menu slides out, plugin pages use the full
+  screen, and forms, lists and dialogs fit and are easy to tap.
+
 ### Changed
 
+- Navigation moved from the top bar to a sidebar on the left. Plugin pages are in
+  collapsible groups named after their author, such as "Hira's Plugins". Each tab
+  has its own address, so a reload stays on it and the back button works.
+- Buttons show that they are working, ignore a second click, and report success
+  or the error in a message on the page instead of a browser pop-up.
+- Secret fields are revealed by a Show button rather than by hovering.
 - The bot container runs a supervisor that keeps one process per bot, and starts
   the first one as soon as setup has saved a token.
 

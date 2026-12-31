@@ -9,83 +9,80 @@
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Custom Stylesheet -->
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="{{ static_url('feedback.css') }}">
+    <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 
 <body data-bot-id="{{ bot_id }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
 
-    <!-- NAVBAR -->
-    <nav class="bg-[#2b2d31] border-b border-[#3f4147] px-6 py-3 mb-6 flex items-center gap-4 shadow-md">
-        <div class="flex-1 min-w-0 flex items-center gap-3">
-            <a href="/" title="{{ t.home.back }}"
-                class="shrink-0 text-gray-400 hover:text-white hover:bg-[#35373c] rounded px-2 py-1 text-sm font-semibold transition">
-                ← {{ t.home.nav }}
-            </a>
-            <!-- Dynamic bot avatar -->
-            {% if bot.avatar_url %}
-            <img src="{{ bot.avatar_url }}" alt="Bot Avatar" class="w-8 h-8 rounded-full border border-indigo-500">
-            {% else %}
-            <div
-                class="w-8 h-8 rounded-full bg-indigo-600 flex items-center justify-center font-bold text-white text-sm">
-                {{ bot.username[0] }}
+    {% macro avatar(url, name, colour) %}
+    {% if url %}
+    <img src="{{ url }}" alt="" class="w-9 h-9 rounded-full shrink-0">
+    {% else %}
+    <div aria-hidden="true" class="w-9 h-9 rounded-full shrink-0 {{ colour }} flex items-center justify-center font-bold text-white text-sm">
+        {{ (name or '?')[0]|upper }}
+    </div>
+    {% endif %}
+    {% endmacro %}
+
+    {% macro nav_link(tab, label) %}
+    {% set icon, _, text = label.partition(' ') %}
+    <a href="#{{ tab }}" data-tab="{{ tab }}" class="nav-link">
+        <span class="nav-icon" aria-hidden="true">{{ icon }}</span><span>{{ text }}</span>
+    </a>
+    {% endmacro %}
+
+    <!-- On a phone the sidebar is a drawer, opened from this bar. -->
+    <header class="topbar">
+        <button type="button" id="navOpen" aria-label="{{ t.nav.open }}" aria-controls="sidebar" aria-expanded="false"
+            class="w-11 h-11 shrink-0 rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">☰</button>
+        <div class="min-w-0 leading-tight">
+            <p id="topbarTitle" class="font-bold text-white truncate">{{ t.main.dashboard }}</p>
+            <p class="text-xs text-gray-400 truncate">{{ bot.global_name }}</p>
+        </div>
+    </header>
+
+    <div class="shell">
+
+    <div class="nav-backdrop" id="navBackdrop"></div>
+    <aside class="sidebar" id="sidebar" aria-label="{{ t.nav.menu }}">
+        <div class="p-3 border-b border-[#3f4147] space-y-2">
+            <div class="flex items-center justify-between gap-2">
+                <a href="/" title="{{ t.home.back }}" class="nav-link !w-auto text-xs">← {{ t.home.nav }}</a>
+                <button type="button" id="navClose" aria-label="{{ t.nav.close }}"
+                    class="nav-close w-11 h-11 shrink-0 items-center justify-center rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">×</button>
             </div>
-            {% endif %}
-
-            <!-- Dynamic bot name -->
-            <span class="text-xl font-bold text-white truncate">{{ bot.global_name }}</span>
-            <span class="bg-indigo-600 text-xs text-white px-2 py-0.5 rounded font-medium"> {{ t.main.dashboard }}
-            </span>
+            <div class="flex items-center gap-2.5 px-3 pb-1">
+                {{ avatar(bot.avatar_url, bot.global_name or bot.username, 'bg-indigo-600') }}
+                <span class="font-bold text-white min-w-0 break-words">{{ bot.global_name }}</span>
+            </div>
         </div>
 
-        <!-- NAV BAR SWITCH BUTTONS -->
-        <div class="flex gap-2 shrink-0">
-            <button onclick="switchTab('stats')" id="btn-stats"
-                class="tab-btn px-4 py-2 rounded text-sm font-semibold transition bg-indigo-600 text-white">
-                {{ t.tabs.stats }}
-            </button>
-            <button onclick="switchTab('plugins')" id="btn-plugins"
-                class="tab-btn px-4 py-2 rounded text-sm font-semibold transition text-gray-400 hover:bg-[#35373c]">
-                {{ t.tabs.plugins }}
-            </button>
-            <button onclick="switchTab('settings')" id="btn-settings"
-                class="tab-btn px-4 py-2 rounded text-sm font-semibold transition text-gray-400 hover:bg-[#35373c]">
-                {{ t.tabs.settings }}
-            </button>
-        </div>
+        <nav>
+            {{ nav_link('stats', t.tabs.stats) }}
+            {{ nav_link('plugins', t.tabs.plugins) }}
+            {{ nav_link('settings', t.tabs.settings) }}
+            <!-- Plugin pages, grouped by author; see PLUGIN PAGES in script.js. -->
+            <div id="pluginNav"></div>
+        </nav>
 
-        <div class="flex-1 min-w-0 flex justify-end">
         {% if logged_in_username %}
-        <!-- Mirrors the bot's avatar-then-name on the left, so the two ends of
-             the bar match. Logout lives in the menu rather than sitting in the
-             bar as a permanently visible link. -->
-        <div class="relative">
-            <button type="button" onclick="toggleUserMenu(event)" id="userMenuButton"
-                class="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-[#35373c] transition">
-                {% if logged_in_avatar %}
-                <img src="{{ logged_in_avatar }}" alt="" class="w-8 h-8 rounded-full border border-[#3f4147]">
-                {% else %}
-                <div class="w-8 h-8 rounded-full bg-[#4e5058] flex items-center justify-center font-bold text-white text-sm">
-                    {{ logged_in_username[0]|upper }}
-                </div>
-                {% endif %}
-                <span class="text-sm font-semibold text-gray-200">{{ logged_in_username }}</span>
-                <span id="userMenuChevron" class="text-[10px] text-gray-500 transition-transform">▼</span>
-            </button>
-
-            <div id="userMenu"
-                class="hidden absolute right-0 mt-2 w-44 bg-[#2b2d31] border border-[#3f4147] rounded-lg shadow-lg py-1 z-30">
-                <a href="/auth/logout"
-                    class="block px-3 py-2 text-xs font-semibold text-gray-300 hover:bg-[#35373c] hover:text-red-400 transition">
-                    🚪 {{ t.main.logout }}
-                </a>
-            </div>
+        <div class="p-3 border-t border-[#3f4147] flex items-center gap-2.5">
+            {{ avatar(logged_in_avatar, logged_in_username, 'bg-[#4e5058]') }}
+            <span class="flex-1 min-w-0 truncate text-sm font-semibold text-gray-200">{{ logged_in_username }}</span>
+            <a href="/auth/logout"
+                class="shrink-0 rounded px-2 py-2.5 text-xs font-semibold text-gray-400 hover:bg-[#35373c] hover:text-red-400 transition">{{ t.main.logout }}</a>
         </div>
         {% endif %}
-        </div>
-    </nav>
+    </aside>
 
     <!-- MAIN FUNCTIONS -->
-    <main class="max-w-6xl mx-auto px-6 pb-12">
+    <main class="content" id="content">
+
+        <!-- Shown while the address names a plugin page that is not listed yet. -->
+        <div id="tab-waiting" class="tab-content hidden p-4 text-sm text-gray-400" role="status">
+            <span class="dui-busy"></span>{{ t.nav.waiting }}
+        </div>
 
         <!-- 0. TAB: STATS (default) -->
         <div id="tab-stats" class="tab-content space-y-6">
@@ -150,7 +147,7 @@
                     </div>
                 </div>
                 <div id="logsPanel"
-                    class="bg-[#1e1f22] border border-[#3f4147] rounded p-3 h-96 overflow-y-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
+                    class="bg-[#1e1f22] border border-[#3f4147] rounded p-3 h-[60vh] lg:h-96 overflow-y-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
                 </div>
             </div>
         </div>
@@ -159,7 +156,7 @@
         <div id="tab-plugins" class="tab-content hidden space-y-6">
 
             <div
-                class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex items-center justify-between">
+                class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h2 class="text-xl font-bold text-white flex items-center gap-2">
                         {{ t.tabs.plugins }}
@@ -173,17 +170,14 @@
                     </p>
                 </div>
 
-                <div class="flex gap-2 bg-[#1e1f22] p-1 rounded-md border border-[#3f4147]">
-                    <button onclick="switchPluginView('installed')" id="plgview-btn-installed"
-                        class="plugin-view-btn px-3 py-1.5 rounded text-xs font-semibold transition bg-indigo-600 text-white">
+                <div class="seg shrink-0">
+                    <button type="button" onclick="switchPluginView('installed')" id="plgview-btn-installed" class="seg-btn" aria-pressed="true">
                         {{ t.plugins.view_installed }}
                     </button>
-                    <button onclick="switchPluginView('browse')" id="plgview-btn-browse"
-                        class="plugin-view-btn px-3 py-1.5 rounded text-xs font-semibold transition text-gray-400 hover:bg-[#35373c]">
+                    <button type="button" onclick="switchPluginView('browse')" id="plgview-btn-browse" class="seg-btn" aria-pressed="false">
                         {{ t.plugins.view_browse }}
                     </button>
-                    <button onclick="switchPluginView('sources')" id="plgview-btn-sources"
-                        class="plugin-view-btn px-3 py-1.5 rounded text-xs font-semibold transition text-gray-400 hover:bg-[#35373c]">
+                    <button type="button" onclick="switchPluginView('sources')" id="plgview-btn-sources" class="seg-btn" aria-pressed="false">
                         {{ t.plugins.view_sources }}
                     </button>
                 </div>
@@ -191,10 +185,10 @@
 
             <!-- BROWSE: plugins offered by the configured sources -->
             <div id="pluginBrowse" class="plugin-view hidden space-y-4">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <p class="text-xs text-gray-400">{{ t.plugins.browse_hint }}</p>
-                    <button onclick="loadCatalog()"
-                        class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs">
+                    <button type="button" onclick="refreshCatalog(this)"
+                        class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs shrink-0">
                         {{ t.plugins.refresh }}
                     </button>
                 </div>
@@ -207,18 +201,18 @@
             <div id="pluginSources" class="plugin-view hidden space-y-4">
                 <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] space-y-3">
                     <p class="text-xs text-gray-400">{{ t.plugins.sources_hint }}</p>
-                    <div class="flex flex-wrap gap-2">
-                        <input type="text" id="source-name" placeholder="short name, e.g. my-plugins"
+                    <form class="flex flex-wrap gap-2" onsubmit="addPluginSource(event)">
+                        <input type="text" id="source-name" required aria-label="Short name" placeholder="short name, e.g. my-plugins"
                             class="flex-1 min-w-[10rem] bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs focus:outline-none focus:border-indigo-500 transition">
-                        <input type="text" id="source-repo" placeholder="owner/repository"
+                        <input type="text" id="source-repo" required aria-label="Repository" autocapitalize="none" spellcheck="false" placeholder="owner/repository"
                             class="flex-1 min-w-[10rem] bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs font-mono focus:outline-none focus:border-indigo-500 transition">
-                        <input type="text" id="source-branch" placeholder="branch" value="main"
-                            class="w-32 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs font-mono focus:outline-none focus:border-indigo-500 transition">
-                        <button onclick="addPluginSource()"
+                        <input type="text" id="source-branch" aria-label="Branch" autocapitalize="none" spellcheck="false" placeholder="branch" value="main"
+                            class="flex-1 min-w-[8rem] sm:flex-none sm:w-32 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs font-mono focus:outline-none focus:border-indigo-500 transition">
+                        <button type="submit"
                             class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition text-xs">
                             + Add source
                         </button>
-                    </div>
+                    </form>
                 </div>
                 <div id="sourcesList" class="space-y-3">
                     <p class="text-xs text-gray-400">{{ t.plugins.loading }}</p>
@@ -228,8 +222,8 @@
             <!-- INSTALLED -->
             <div id="pluginInstalled" class="plugin-view space-y-4">
                 <div class="flex items-center justify-end">
-                    <button onclick="rescanPlugins()"
-                        class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs">
+                    <button type="button" onclick="rescanPlugins(this)"
+                        class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs shrink-0">
                         {{ t.plugins.rescan }}
                     </button>
                 </div>
@@ -243,7 +237,7 @@
 
             <!-- Category Selector Header -->
             <div
-                class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex items-center justify-between">
+                class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h2 class="text-xl font-bold text-white flex items-center gap-2">
                         {{ t.settings.title }}
@@ -253,17 +247,14 @@
                 </div>
 
                 <!-- Switch sub-categories -->
-                <div class="flex gap-2 bg-[#1e1f22] p-1 rounded-md border border-[#3f4147]">
-                    <button onclick="switchSettingsCategory('Main')" id="cat-btn-Main"
-                        class="settings-cat-btn px-3 py-1.5 rounded text-xs font-semibold transition bg-indigo-600 text-white">
+                <div class="seg shrink-0">
+                    <button type="button" onclick="switchSettingsCategory('Main')" id="cat-btn-Main" class="seg-btn" aria-pressed="true">
                         {{ t.settings.tab1 }}
                     </button>
-                    <button type="button" onclick="switchSettingsCategory('AI')" id="cat-btn-AI"
-                        class="settings-cat-btn px-3 py-1.5 rounded text-xs font-semibold transition text-gray-400 hover:bg-[#35373c]">
+                    <button type="button" onclick="switchSettingsCategory('AI')" id="cat-btn-AI" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab_providers }}
                     </button>
-                    <button type="button" onclick="switchSettingsCategory('System')" id="cat-btn-System"
-                        class="settings-cat-btn px-3 py-1.5 rounded text-xs font-semibold transition text-gray-400 hover:bg-[#35373c]">
+                    <button type="button" onclick="switchSettingsCategory('System')" id="cat-btn-System" class="seg-btn" aria-pressed="false">
                         {{ t.settings.tab4 }}
                     </button>
                 </div>
@@ -271,13 +262,13 @@
 
             <!-- Category: MAIN SETTINGS -->
             <form id="form-settings-Main" onsubmit="saveSettings(event, 'Main')"
-                class="settings-form bg-[#2b2d31] p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                class="settings-form bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
                 <h3
                     class="text-md font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
                     {{ t.settings.main_settings.title }} </h3>
 
                 <div>
-                    <label class="block text-xs font-bold text-gray-400 uppercase mb-1"> {{
+                    <label for="set_home_guild_id" class="block text-xs font-bold text-gray-400 uppercase mb-1"> {{
                         t.settings.main_settings.sub_title2 }} </label>
                     <input type="text" name="home_guild_id" id="set_home_guild_id"
                         value="{{ settings_main.get('home_guild_id', '') }}"
@@ -297,7 +288,7 @@
             <!-- Rendered from /api/providers rather than the template: the
                  broker reports which keys are set but never their values. -->
             <div id="form-settings-AI"
-                class="settings-form hidden bg-[#2b2d31] p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
+                class="settings-form hidden bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
 
                 <div class="border-b border-[#3f4147] pb-3">
                     <h3 class="text-md font-bold text-gray-200 uppercase text-xs tracking-wider">
@@ -318,7 +309,7 @@
 
             <!-- Category: API KEYS & TOKEN -->
             <form id="form-settings-System" onsubmit="saveSystemSettings(event)"
-                class="settings-form hidden bg-[#2b2d31] p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
+                class="settings-form hidden bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-5">
 
                 <div class="border-b border-[#3f4147] pb-3">
                     <h3
@@ -341,11 +332,12 @@
                 <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1.5"> {{
                         t.settings.system.field1_title }} </label>
-                    <div class="relative group">
+                    <div class="flex gap-2">
                         <input type="password" name="DISCORD_BOT_TOKEN" id="set_discord_bot_token"
-                            value="{{ discord_token }}" placeholder="Enter new token..." onmouseenter="this.type='text'"
-                            onmouseleave="this.type='password'" autocomplete="off"
-                            class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-lg p-2.5 text-white font-mono text-sm focus:outline-none focus:border-indigo-500 transition group-hover:border-indigo-500/60">
+                            value="{{ discord_token }}" placeholder="Enter new token..." autocomplete="off"
+                            class="flex-1 min-w-0 bg-[#1e1f22] border border-[#3f4147] rounded-lg p-2.5 text-white font-mono text-sm focus:outline-none focus:border-indigo-500 transition">
+                        <button type="button" data-reveal="set_discord_bot_token" aria-label="Show or hide {{ t.settings.system.field1_title }}"
+                            class="shrink-0 w-16 rounded-lg border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-xs font-semibold text-gray-300 transition">Show</button>
                     </div>
                     <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.system.field1_description }} </p>
                 </div>
@@ -355,11 +347,12 @@
                 <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1.5"> {{
                         t.settings.system.field2_title }} </label>
-                    <div class="relative group">
+                    <div class="flex gap-2">
                         <input type="password" name="DISCORD_CLIENT_SECRET" id="set_discord_client_secret"
-                            value="{{ discord_client_secret }}" placeholder="Enter client secret..."
-                            onmouseenter="this.type='text'" onmouseleave="this.type='password'" autocomplete="off"
-                            class="w-full bg-[#1e1f22] border border-[#3f4147] rounded-lg p-2.5 text-white font-mono text-sm focus:outline-none focus:border-indigo-500 transition group-hover:border-indigo-500/60">
+                            value="{{ discord_client_secret }}" placeholder="Enter client secret..." autocomplete="off"
+                            class="flex-1 min-w-0 bg-[#1e1f22] border border-[#3f4147] rounded-lg p-2.5 text-white font-mono text-sm focus:outline-none focus:border-indigo-500 transition">
+                        <button type="button" data-reveal="set_discord_client_secret" aria-label="Show or hide {{ t.settings.system.field2_title }}"
+                            class="shrink-0 w-16 rounded-lg border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-xs font-semibold text-gray-300 transition">Show</button>
                     </div>
                     <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.system.field2_description }} </p>
                 </div>
@@ -373,15 +366,15 @@
                 </div>
             </form>
 
-            <p id="settingsStatusMsg"
-                class="text-sm font-semibold hidden p-3 rounded bg-[#2b2d31] border border-[#3f4147] text-center"></p>
-
         </div>
 
     </main>
 
-    <!-- Custom Dashboard Logic Script -->
-    <script src="/static/script.js"></script>
+    </div>
+
+    <script src="{{ static_url('feedback.js') }}"></script>
+    <script src="{{ static_url('common.js') }}"></script>
+    <script src="{{ static_url('script.js') }}"></script>
 </body>
 
 </html>

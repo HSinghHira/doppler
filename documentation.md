@@ -4,7 +4,7 @@ Reference for writing a Doppler plugin. This file is the reference itself: a
 running dashboard renders it at `/docs/plugins`, with the API version that
 install actually implements shown in the header.
 
-**Plugin API 2.1**
+**Plugin API 2.3**
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -106,7 +106,7 @@ without importing its Python.
 | `homepage` | no | |
 | `requirements` | no | pip packages you need. **Shown, not installed** — pulling packages on the operator's behalf is their decision, not the plugin's. |
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
-| `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder) and an optional `icon`. |
+| `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
 | `services` | no | Sidecar containers — see [Sidecar services](#sidecar-services). |
 
 ### Version compatibility
@@ -271,8 +271,10 @@ dashboard's live log, and your own parsed manifest.
 ## Pages
 
 When a generated settings form cannot express your UI, ship an HTML file and
-declare it in the manifest. It gets its own tab in the dashboard, which appears
-when the plugin starts and disappears when it stops.
+declare it in the manifest. It gets its own link in the dashboard's sidebar,
+which appears when the plugin starts and disappears when it stops. Links are
+grouped by the manifest's `author`: every page by `Hira` is under "Hira's
+Plugins".
 
 ```json
 "page": {
@@ -319,9 +321,65 @@ if (bot.avatar_url) avatarEl.src = bot.avatar_url;
 Both calls reject rather than resolving with an error body, so
 wrap them and keep a sensible placeholder for when they fail.
 
+### Shared styles
+
+*Since plugin API 2.3.* Add `"ui": true` to `page`, and set `api_version` to
+`2.3`, to get the dashboard's look and click feedback without writing any CSS.
+A page that does not ask for it is left exactly as it is.
+
+```json
+"page": { "title": "My Page", "entry": "page.html", "ui": true }
+```
+
+Plain `button`, `input`, `select`, `textarea`, `label`, `table` and `fieldset`
+elements are styled as they are, and grow to a comfortable size on phones. These
+classes do the rest:
+
+| Class | For |
+| --- | --- |
+| `card`, `head` | A panel, and the title row inside it. |
+| `bar`, `actions` | A row of controls: spread to both ends, or side by side. |
+| `columns` | Equal columns that stack when there is no room. |
+| `tabs` | A row of tab buttons; the one with `aria-selected="true"` is lit. |
+| `primary`, `danger` | On a button: the main action, and one that destroys something. `button` makes a link look like one. |
+| `field`, `check`, `hint` | A label with its control, a checkbox inside its label, and small print. |
+| `table` | A wrapper that lets a wide table scroll sideways. |
+| `stack` | On the `<table>`: rows become blocks on phones, labelled by each cell's `data-label`. |
+| `badge`, `notice` | A short status and a longer message. Add `good`, `warning` or `error`. |
+| `empty` | The text of a list with nothing in it. |
+
+The styles are in a cascade layer, so any rule of your own wins over them.
+
+The page also gets `doppler.ui`:
+
+```js
+// Shows a spinner, ignores further clicks until the task ends, then reports the
+// outcome. An error the task throws is shown and does not need catching.
+saveButton.addEventListener('click', () =>
+    doppler.ui.run(saveButton, () => doppler.call('POST', '/save', form), {
+        busy: 'Saving...',
+        done: 'Settings saved.',   // or a function given the task's result
+    }));
+
+doppler.ui.toast('Copied.', 'success');   // 'success', 'error' or 'info'
+
+if (await doppler.ui.confirm({
+    title: 'Delete this panel?',
+    text: 'Its messages stay in Discord.',
+    action: 'Delete',
+    danger: true,
+})) { /* ... */ }
+```
+
+`run` resolves with the task's result, or `undefined` when it failed or was
+ignored. Buttons with the same `data-run` value lock together, for example the
+save and delete buttons of one item. If you redraw them during a task, call
+`doppler.ui.restore()` afterwards so the new ones are locked as well; give each
+its own `data-act` so the spinner returns to the right one.
+
 > **Trusted sources only**, for the same reason as `ctx.add_endpoint`: the page
 > is rendered by the dashboard for a logged-in operator. A plugin from an
-> untrusted source keeps its settings form and simply gets no tab.
+> untrusted source keeps its settings form and simply gets no page.
 
 ## Sidecar services
 
