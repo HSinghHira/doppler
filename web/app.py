@@ -34,7 +34,7 @@ from dopplerbot import backup, instances, staff
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifestError, load_manifest
-from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, Access
+from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, USER_HEADER, Access, DashboardUser
 from dopplerbot import logs as bot_logs
 from discord import __version__ as discord_version
 
@@ -427,10 +427,17 @@ def forget_identities() -> None:
 
 # ---------------------------------------------------------------------
 
+def signed_in_person(connection: HTTPConnection) -> dict | None:
+    """The id and name of whoever is behind a request; None before login is set up."""
+    user_id = connection.session.get("user_id", "")
+    return {"id": user_id, "name": connection.session.get("username", "")} if user_id else None
+
+
 async def _signed_in(request: Request) -> dict:
     """Who is logged in, for the menu in the corner of every page."""
     return {
         "role": (await access_of(request)).role,
+        "logged_in_id": request.session.get("user_id", ""),
         "logged_in_username": request.session.get("username", ""),
         "logged_in_avatar": await get_user_avatar(request.session.get("user_id", "")),
     }
@@ -1394,6 +1401,10 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
         k: v for k, v in request.headers.items()
         if k.lower() in ("content-type", "accept", "x-doppler-guild")
     }
+    # From the session, never from the browser, or staff could pose as someone else.
+    person = signed_in_person(request)
+    if person:
+        headers[USER_HEADER] = DashboardUser(int(person["id"]), person["name"], access.role).to_header()
 
     try:
         async with httpx.AsyncClient() as client:

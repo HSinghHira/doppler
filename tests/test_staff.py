@@ -58,8 +58,9 @@ class FakeDiscord:
     async def get(self, url, **_):
         return self._answer({"id": self.user, "username": f"name{self.user[-1]}", "global_name": None, "avatar": None})
 
-    async def request(self, method, url, **_):
+    async def request(self, method, url, headers=None, **_):
         self.calls.append(url)
+        FakeDiscord.headers = headers
         return self._answer({})
 
 
@@ -287,6 +288,24 @@ class StaffTest(unittest.TestCase):
         self.assertEqual(len(FakeDiscord.calls), sent)
         moderator.post("/api/plugin/tickets/a%3Fb")
         self.assertEqual(FakeDiscord.calls[-1].partition("/internal")[2], "/plugin/tickets/a%3Fb")
+
+    def test_a_plugin_is_told_who_is_signed_in(self):
+        def told(client, **headers):
+            client.post("/api/plugin/tickets/close", headers=headers)
+            value = FakeDiscord.headers.get(staff.USER_HEADER)
+            return value and staff.DashboardUser.from_header(value)
+
+        moderator = self.staff_member("moderator", plugins=["tickets"])
+        helper = staff.DashboardUser(int(HELPER), "name2", "moderator")
+        self.assertEqual(told(moderator), helper)
+        # Not by the browser, which could name anyone.
+        forged = staff.DashboardUser(int(BOSS), "name1", "owner").to_header()
+        self.assertEqual(told(moderator, **{staff.USER_HEADER.lower(): forged}), helper)
+        self.assertEqual([k.lower() for k in FakeDiscord.headers].count(staff.USER_HEADER.lower()), 1)
+        self.assertEqual(told(self.login(BOSS)).role, "owner")
+
+        web.is_login_configured.return_value = False
+        self.assertIsNone(told(self.browser(), **{staff.USER_HEADER: forged}))
 
     def test_staff_only_see_their_bots(self):
         instances.add(ADDED, "Other")

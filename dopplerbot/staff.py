@@ -13,6 +13,7 @@ import json
 import re
 import time
 from dataclasses import asdict, dataclass, field
+from urllib.parse import quote, unquote
 
 from dopplerbot import instances
 
@@ -73,6 +74,28 @@ class Access:
 
 
 FULL_ACCESS = Access(OWNER)
+
+# Set by the dashboard on requests to a plugin's endpoints: who is signed in. Missing
+# while login has not been set up.
+USER_HEADER = "X-Doppler-User"
+
+
+@dataclass(frozen=True)
+class DashboardUser:
+    """Someone signed in to the dashboard; plugins get it from ctx.request_user()."""
+
+    id: int    # their Discord user id
+    name: str  # their display name as of their last login
+    role: str  # "owner", "manager" or "moderator"
+
+    def to_header(self) -> str:
+        # Headers are ASCII, and names are not.
+        return quote(json.dumps({"id": self.id, "name": self.name, "role": self.role}))
+
+    @classmethod
+    def from_header(cls, value: str) -> "DashboardUser":
+        data = json.loads(unquote(value))
+        return cls(int(data["id"]), data["name"], data["role"])
 
 
 def _file():

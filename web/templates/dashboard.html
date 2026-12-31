@@ -14,7 +14,7 @@
 </head>
 
 {% set is_owner = role == 'owner' %}
-<body data-bot-id="{{ bot_id }}" data-role="{{ role }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
+<body data-bot-id="{{ bot_id }}" data-role="{{ role }}" data-user-id="{{ logged_in_id }}" data-user-name="{{ logged_in_username }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
 
     {% macro avatar(url, name, colour) %}
     {% if url %}

@@ -51,6 +51,7 @@ from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase
 from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec, sidecar_name
+from dopplerbot.staff import USER_HEADER, DashboardUser
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -498,6 +499,14 @@ class PluginContext:
         """
         selected = request.headers.get(GUILD_HEADER) or servers.home_id()
         return self.bot.get_guild(int(selected)) if selected else next(iter(self.bot.guilds), None)
+
+    def request_user(self, request) -> DashboardUser | None:
+        """Who is signed in to the dashboard, inside an endpoint's handler.
+
+        None while login has not been set up, when anyone can use the dashboard.
+        """
+        value = request.headers.get(USER_HEADER)
+        return DashboardUser.from_header(value) if value else None
 
     def add_endpoint(self, method: str, path: str, handler) -> str:
         """Expose an HTTP endpoint at ``/api/plugin/<id><path>`` on the dashboard.

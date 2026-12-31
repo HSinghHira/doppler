@@ -1331,6 +1331,11 @@ const PLUGIN_PAGE_SHIM = `<script>
         // endpoints are already about it.
         server: function () {
             return request({ __doppler: 'server' });
+        },
+        // Who is signed in to the dashboard. For showing: the plugin's endpoints
+        // are told by the dashboard itself, not by the page.
+        user: function () {
+            return request({ __doppler: 'user' });
         }
     };
 })();
@@ -1338,7 +1343,7 @@ const PLUGIN_PAGE_SHIM = `<script>
 
 window.addEventListener('message', async event => {
     const msg = event.data;
-    if (!msg || !['call', 'bot', 'server'].includes(msg.__doppler)) return;
+    if (!msg || !['call', 'bot', 'server', 'user'].includes(msg.__doppler)) return;
 
     // A sandboxed frame's origin is the string "null", so it proves nothing.
     // Identify the sender by its window instead: that cannot be forged.
@@ -1355,6 +1360,12 @@ window.addEventListener('message', async event => {
         const server = botServers.find(s => owner.guild ? s.id === owner.guild : s.is_home);
         if (server) reply({ id: server.id, name: server.name, is_main: server.is_home });
         else reply(null, 'The bot is not connected to a server yet.');
+        return;
+    }
+
+    if (msg.__doppler === 'user') {
+        const { userId, userName, role } = document.body.dataset;
+        reply(userId ? { id: userId, name: userName, role } : null);
         return;
     }
 

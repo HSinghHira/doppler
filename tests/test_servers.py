@@ -349,6 +349,22 @@ class ServersTest(unittest.IsolatedAsyncioTestCase):
         await servers.switch("aware", OTHER, True)
         self.assertEqual(await call(**{"X-Doppler-Guild": str(OTHER)}), (200, {"id": OTHER}))
 
+    async def test_an_endpoint_is_told_who_is_signed_in(self):
+        plugin = await self.install("aware", per_server=True)
+        seen = []
+
+        async def who(request):
+            seen.append(plugin.ctx.request_user(request))
+            return {}
+
+        plugin.ctx.add_endpoint("GET", "/who", who)
+        user = api.DashboardUser(100000000000000002, 'Zoë "🎉" %41\r\nX: y', "moderator")
+        for headers in ({}, {"X-Doppler-User": user.to_header()}):
+            status, _ = await self.get(core.handle_plugin_endpoint, "/", headers=headers,
+                                       match_info={"plugin_id": "aware", "tail": "who"})
+            self.assertEqual(status, 200)
+        self.assertEqual(seen, [None, user])
+
     async def test_a_server_the_bot_is_not_in_is_refused(self):
         await self.several()
         for guild in ("300000000000000003", "x"):
