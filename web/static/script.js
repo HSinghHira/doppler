@@ -187,6 +187,8 @@ document.addEventListener('DOMContentLoaded', () => {
     connectLogsWebSocket();
     serversReady = loadServers();
     serversReady.then(loadPluginPages);
+    watchPluginPages();
+    checkForUpdates();
 });
 
 async function saveSystemSettings(event) {
@@ -428,7 +430,7 @@ function switchTab(tabName) {
             return;
         }
         link.setAttribute('aria-current', 'page');
-        $('topbarTitle').textContent = link.lastElementChild.textContent;
+        $('topbarTitle').textContent = link.querySelector('.nav-icon').nextElementSibling.textContent;
         const group = link.closest('.nav-group');
         if (group) setGroupOpen(group, true);
     });
@@ -888,6 +890,7 @@ function renderPluginCard(plugin) {
             </div>
         </div>
         ${error}
+        <div data-update-slot="${plugin.id}"></div>
         ${body}
         ${publicPage}
     </div>`;
@@ -911,7 +914,8 @@ async function loadPlugins() {
         list.innerHTML = plugins.length
             ? plugins.map(renderPluginCard).join('')
             : '<p class="text-xs text-gray-400">No plugins installed yet.</p>';
-        DopplerUI.restore();
+        showUpdates();
+        checkForUpdates();
     } catch (e) {
         if (guild !== selectedGuild) return;
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
@@ -928,12 +932,17 @@ function rescanPlugins(button) {
 // Sends one change about a plugin, then redraws whatever it may have altered,
 // also when it failed: the list then says what state the plugin is in.
 async function changePlugin(action, body) {
+    let changed = false;
     try {
-        return await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
+        const result = await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
+        changed = true;
+        return result;
     } finally {
         // The catalogue and the installed list both show it; redraw the open one.
         const browsing = IS_OWNER && !$('pluginBrowse').classList.contains('hidden');
         await Promise.all([browsing ? loadCatalog() : loadPlugins(), loadPluginPages()]);
+        // New code can mean a new page, so an open one starts over.
+        if (changed && (action === 'install' || action === 'reload')) refreshPluginPage(body.plugin);
     }
 }
 
@@ -985,6 +994,101 @@ function savePluginSettings(pluginId, button) {
 }
 
 // ---------------------------------------------------------------------
+// PLUGIN UPDATES
+//
+// The broker compares what each source offers with what was installed from it.
+// An update replaces the files every bot uses, so only owners hear about it.
+
+const UPDATE_CHECK_EVERY = 60 * 60 * 1000;
+const UPDATE_CHECK_RETRY = 60 * 1000;
+
+// plugin id -> { source, version, changes, needs_api }
+let pluginUpdates = new Map();
+let updateCheckTimer;
+
+async function checkForUpdates() {
+    if (!IS_OWNER) return;
+    clearTimeout(updateCheckTimer);
+    let next = UPDATE_CHECK_EVERY;
+    try {
+        noteUpdates(await api('GET', BOT_BASE + '/api/plugins/catalog?cached=1'));
+    } catch (e) {
+        // Usually a bot that is still starting. Browse shows what is wrong with a source.
+        next = UPDATE_CHECK_RETRY;
+    }
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = setTimeout(checkForUpdates, next);
+}
+
+function noteUpdates(catalog) {
+    pluginUpdates = new Map((catalog.plugins || [])
+        .filter(entry => entry.update)
+        .map(entry => [entry.id, { ...entry.update, source: entry.source }]));
+    showUpdates();
+}
+
+function showUpdates() {
+    document.querySelectorAll('[data-update-slot]').forEach(slot => {
+        const update = pluginUpdates.get(slot.dataset.updateSlot);
+        slot.innerHTML = update ? updateNotice(slot.dataset.updateSlot, update) : '';
+    });
+
+    const link = document.querySelector('#sidebar a[data-tab="plugins"]');
+    let badge = link.querySelector('.nav-badge');
+    if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'nav-badge';
+        link.append(badge);
+    }
+    const count = pluginUpdates.size;
+    badge.hidden = !count;
+    badge.innerHTML = count ? `${count}<span class="sr-only"> ${count === 1 ? 'update' : 'updates'} available</span>` : '';
+    DopplerUI.restore();
+}
+
+function updateNotice(pluginId, update) {
+    const changes = update.changes.map(entry => `
+        <div>
+            <p class="text-[11px] font-bold text-gray-300">Version ${escapeHtml(entry.version)}</p>
+            <ul class="list-disc pl-4 text-xs text-gray-300 space-y-0.5">
+                ${entry.changes.map(text => `<li class="break-words">${escapeHtml(text)}</li>`).join('')}
+            </ul>
+        </div>`).join('');
+
+    const action = update.needs_api
+        ? `<p class="text-xs text-amber-300">It needs plugin API ${escapeHtml(update.needs_api)}, which this Doppler does not have yet. Update Doppler first.</p>`
+        : `<button type="button" onclick="updatePlugin('${pluginId}', this)" data-run="plugin:${pluginId}" data-act="update"
+               title="Restarts this plugin for every bot that uses it"
+               class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
+               ⬆ Update
+           </button>`;
+
+    return `
+    <div class="mx-4 sm:mx-5 mb-4 sm:mb-5 p-3 rounded-lg border bg-indigo-500/10 border-indigo-500/30 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div class="min-w-0 space-y-2">
+            <p class="text-sm font-bold text-indigo-200">Version ${escapeHtml(update.version)} is available</p>
+            ${changes || '<p class="text-xs text-gray-400">Its source does not say what changed.</p>'}
+        </div>
+        ${action}
+    </div>`;
+}
+
+function updatePlugin(pluginId, button) {
+    const { source } = pluginUpdates.get(pluginId);
+    DopplerUI.run(button, async () => {
+        const data = await changePlugin('install', { source, plugin: pluginId });
+        // The new version may use Python packages an owner has not approved yet.
+        if ((data.packages_needed || []).length) return data;
+        if (data.error) throw new Error(`${pluginId} was updated but failed to load:\n${data.error}`);
+        return data;
+    }, {
+        busy: 'Updating...',
+        done: data => `${pluginId} updated to version ${data.version}.`
+            + ((data.packages_needed || []).length ? ' It needs Python packages you have to approve before it starts.' : ''),
+    });
+}
+
+// ---------------------------------------------------------------------
 // PLUGIN BROWSER
 //
 // The bot cannot install anything itself: the plugins directory and the trust
@@ -1015,11 +1119,15 @@ function renderCatalogEntry(entry) {
         ? `<span class="text-[10px] text-amber-400" title="This plugin runs a container of its own">📦 runs ${escapeHtml((entry.services || []).join(', '))}</span>`
         : '';
 
-    const action = entry.installed
-        ? `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
+    // With an update, the notice below has the button for it.
+    const reinstall = entry.update ? ''
+        : `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
                class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
                ⬆ Reinstall
-           </button>
+           </button>`;
+
+    const action = entry.installed
+        ? `${reinstall}
            <button type="button" onclick="uninstallPlugin('${entry.id}', this)" data-run="plugin:${entry.id}" data-act="uninstall"
                class="bg-red-600/80 hover:bg-red-600 text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                🗑 Uninstall
@@ -1034,7 +1142,8 @@ function renderCatalogEntry(entry) {
         : '';
 
     return `
-    <div class="bg-[#2b2d31] p-4 sm:p-5 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+    <div class="bg-[#2b2d31] rounded-lg border border-[#3f4147] shadow-lg">
+    <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div class="flex items-start gap-3">
             <span class="text-2xl leading-none">${escapeHtml(entry.icon || '🧩')}</span>
             <div class="min-w-0">
@@ -1052,6 +1161,8 @@ function renderCatalogEntry(entry) {
             </div>
         </div>
         <div class="flex items-center justify-end gap-2 shrink-0">${action}</div>
+    </div>
+    ${entry.update ? `<div data-update-slot="${entry.id}"></div>` : ''}
     </div>`;
 }
 
@@ -1071,7 +1182,7 @@ async function loadCatalog() {
 
         const entries = (data.plugins || []).map(renderCatalogEntry).join('');
         list.innerHTML = errors + (entries || '<p class="text-xs text-gray-400">No plugins offered by the configured sources.</p>');
-        DopplerUI.restore();
+        noteUpdates(data);
     } catch (e) {
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
     }
@@ -1691,16 +1802,14 @@ async function loadPluginPages() {
     pages.forEach(page => {
         const existing = $(`tab-plugin-${page.plugin}`);
         if (existing) {
-            setPageAvailable(existing, page);
+            updatePane(existing, page);
             return;
         }
         const pane = document.createElement('div');
         pane.id = `tab-plugin-${page.plugin}`;
         pane.className = 'tab-content hidden';
         pane.dataset.plugin = page.plugin;
-        pane.dataset.title = page.title;
-        if (page.ui) pane.dataset.ui = '1';
-        setPageAvailable(pane, page);
+        updatePane(pane, page);
         $('content').appendChild(pane);
     });
 
@@ -1718,6 +1827,53 @@ async function loadPluginPages() {
     } else if (location.hash.startsWith('#plugin-')) {
         openTabFromAddress();
     }
+}
+
+function updatePane(pane, page) {
+    pane.dataset.title = page.title;
+    pane.dataset.ui = page.ui ? '1' : '';
+    setPageAvailable(pane, page);
+    if (pane.dataset.revision && page.revision && pane.dataset.revision !== page.revision) offerRefresh(pane);
+}
+
+// Someone else, or another bot's dashboard, may update a plugin while its page
+// is open here. The page is not swapped by itself: it may hold unsaved work.
+function offerRefresh(pane) {
+    if (pane.querySelector('.page-notice') || !pane.querySelector('iframe')) return;
+    const notice = document.createElement('div');
+    notice.className = 'page-notice';
+    notice.setAttribute('role', 'status');
+    notice.innerHTML = `<p>${escapeHtml(pane.dataset.title)} was updated. Refreshing discards anything unsaved on this page.</p>
+        <button type="button" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-1.5 rounded transition text-xs">Refresh</button>`;
+    notice.querySelector('button').addEventListener('click', () => refreshPluginPage(pane.dataset.plugin));
+    // Before the frame: moving the frame itself would load it again.
+    pane.prepend(notice);
+}
+
+function refreshPluginPage(pluginId) {
+    const pane = $(`tab-plugin-${pluginId}`);
+    if (!pane) return;
+    resetPluginPage(pane);
+    if (!pane.classList.contains('hidden')) openPluginPage(`plugin-${pluginId}`);
+}
+
+function watchPluginPages() {
+    const look = async () => {
+        if (document.hidden || !pluginFrames.size) return;
+        const guild = selectedGuild;
+        try {
+            const pages = (await api('GET', BOT_BASE + '/api/plugin-pages' + guildQuery(guild))).pages || [];
+            if (guild !== selectedGuild) return;
+            pages.forEach(page => {
+                const pane = $(`tab-plugin-${page.plugin}`);
+                if (pane) updatePane(pane, page);
+            });
+        } catch (e) {
+            // Asked again in a minute.
+        }
+    };
+    setInterval(look, 60 * 1000);
+    document.addEventListener('visibilitychange', look);
 }
 
 // The shared styles and doppler.ui, for the pages that ask for them. Put into
@@ -1757,6 +1913,7 @@ function setPageAvailable(pane, page) {
 function resetPluginPage(pane) {
     pluginFrames.delete(pane.querySelector('iframe'));
     delete pane.dataset.loaded;
+    delete pane.dataset.revision;
     pane.replaceChildren();
 }
 
@@ -1765,6 +1922,8 @@ function resetPluginPage(pane) {
 function resetPluginPages() {
     document.querySelectorAll('.tab-content[data-plugin]').forEach(resetPluginPage);
 }
+
+let pageLoads = 0;
 
 // Loaded on first open rather than up front: a page nobody visits should not
 // cost a request, and its scripts should not be running in the background.
@@ -1778,7 +1937,9 @@ async function openPluginPage(tabName) {
         return;
     }
     const guild = selectedGuild;
-    pane.dataset.loaded = '1';
+    // Different for each load, so one that was reset meanwhile can tell.
+    const load = String(++pageLoads);
+    pane.dataset.loaded = load;
     paneMessage(pane, '<p role="status"><span class="dui-busy"></span>Loading the page...</p>');
 
     const pluginId = pane.dataset.plugin;
@@ -1788,8 +1949,9 @@ async function openPluginPage(tabName) {
             pane.dataset.ui ? loadSharedUi() : '',
         ]);
 
-        // Another server was selected meanwhile, and the page loads for that one.
-        if (guild !== selectedGuild) return;
+        // Another server was selected or the plugin updated meanwhile, and the
+        // page loads again for that.
+        if (guild !== selectedGuild || pane.dataset.loaded !== load) return;
 
         const frame = document.createElement('iframe');
         frame.className = 'page-frame';
@@ -1801,9 +1963,10 @@ async function openPluginPage(tabName) {
         frame.srcdoc = PLUGIN_PAGE_SHIM + shared + data.html;
 
         pluginFrames.set(frame, { id: pluginId, guild });
+        pane.dataset.revision = data.revision || '';
         pane.replaceChildren(frame);
     } catch (e) {
-        if (guild !== selectedGuild) return;
+        if (guild !== selectedGuild || pane.dataset.loaded !== load) return;
         delete pane.dataset.loaded;
         paneMessage(pane, `<p class="text-red-400">${escapeHtml(e.message)}</p>
             <button type="button" onclick="openPluginPage('${tabName}')"

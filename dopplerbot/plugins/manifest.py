@@ -156,6 +156,10 @@ def plugin_id_of(module_name: str | None) -> str | None:
     return rest.partition(".")[0] or None if package == PLUGIN_PACKAGE else None
 
 
+def is_plugin_id(value) -> bool:
+    return isinstance(value, str) and bool(_ID_PATTERN.fullmatch(value))
+
+
 def is_api_compatible(api_version: str) -> bool:
     """Semver-ish: same major, and a minor no newer than what we implement."""
     try:
@@ -316,7 +320,7 @@ def parse_manifest(data: dict, path: Path | None = None) -> PluginManifest:
         raise PluginManifestError(f"Manifest is missing required field(s): {', '.join(missing)}.")
 
     plugin_id = data["id"]
-    if not isinstance(plugin_id, str) or not _ID_PATTERN.match(plugin_id):
+    if not is_plugin_id(plugin_id):
         raise PluginManifestError(
             f"Invalid plugin id {plugin_id!r}: use 2-32 chars, lowercase letters, "
             "digits and underscores, starting with a letter."

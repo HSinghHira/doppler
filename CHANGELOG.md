@@ -8,6 +8,11 @@ much less often than the bot around it.
 
 ### Added
 
+- Update notices. When a plugin's source has a newer version, owners see a count next
+  to Plugins and, on the plugin's card, what changed and an Update button. Sources
+  describe their changes in `index.json`; see Publishing in the plugin reference.
+- Updating or reloading a plugin also refreshes its page, without reloading the
+  dashboard. Anyone else who has the page open is offered a Refresh button.
 - Public pages, such as a leaderboard, that anyone with the link can open without
   logging in. They are read-only, limited in how often they can be loaded, and off
   until an owner turns one on under the plugin on the Plugins page. Plugins offer one
@@ -67,6 +72,8 @@ much less often than the bot around it.
 
 ### Changed
 
+- A plugin whose `plugin.json` is invalid or needs a newer plugin API is no longer
+  installed. Before, it replaced a working version and then failed to load.
 - Someone who stops being an administrator of the main server loses access within a
   minute. Before, they kept it until they logged out.
 - Navigation moved from the top bar to a sidebar on the left. Plugin pages are in

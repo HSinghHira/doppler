@@ -1,5 +1,6 @@
 import discord
 import asyncio
+import hashlib
 import httpx
 import json
 import os
@@ -8,6 +9,7 @@ import math
 import mimetypes
 import signal
 from datetime import datetime, timezone
+from pathlib import Path
 from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
@@ -445,7 +447,7 @@ async def handle_sources(request):
 
 
 async def handle_catalog(request):
-    return await _call_broker("GET", "/catalog")
+    return await _call_broker("GET", "/catalog?cached=1" if request.query.get("cached") == "1" else "/catalog")
 
 
 async def handle_add_source(request):
@@ -485,8 +487,10 @@ async def handle_install_plugin(request):
         await bot.plugins.set_enabled(plugin_id, True)
         schedule_sync()
 
+    manifest = bot.plugins.manifests.get(plugin_id)
     return web.json_response({
         "status": "ok",
+        "version": manifest.version if manifest else None,
         "running": plugin_id in bot.plugins.loaded,
         "error": bot.plugins.errors.get(plugin_id),
     })
@@ -530,12 +534,28 @@ async def handle_uninstall_plugin(request):
 # sandboxed frame. Trusted sources only, for the same reason endpoints are:
 # the page is the plugin's own code running in the operator's browser, and the
 # sandbox is a second line of defence rather than the only one.
+def _page_revision(manifest, path: Path) -> str:
+    """Changes when the plugin's page or version does, but not on a restart."""
+    return hashlib.sha256(manifest.version.encode() + b"\n" + path.read_bytes()).hexdigest()[:16]
+
+
+def _page_file(manifest, page) -> Path | None:
+    """The page's file, or None if it is missing.
+
+    The manifest parser rejects escaping paths, but a symlink placed inside the
+    plugin folder could still point outside it.
+    """
+    path = (manifest.path / page.entry).resolve()
+    return path if path.is_relative_to(manifest.path.resolve()) and path.is_file() else None
+
+
 async def handle_list_plugin_pages(request):
     guild_id = requested_guild(request.query.get("guild"))
     pages = []
     for plugin_id, entry in bot.plugins.loaded.items():
         page = entry.manifest.page
         if page and plugin_trust.is_trusted(plugin_id):
+            path = _page_file(entry.manifest, page)
             pages.append({
                 "plugin": plugin_id,
                 "title": page.title,
@@ -544,6 +564,8 @@ async def handle_list_plugin_pages(request):
                 # The dashboard's menu groups pages by who wrote them.
                 "author": entry.manifest.author,
                 "ui": page.ui,
+                # Lets an open page notice that it is no longer the current one.
+                "revision": _page_revision(entry.manifest, path) if path else None,
                 "per_server": entry.manifest.per_server,
                 "active": guild_id is None or bot.plugins.is_active(plugin_id, guild_id),
             })
@@ -562,20 +584,17 @@ async def handle_plugin_page(request):
             {"status": "error", "message": f"{plugin_id!r} came from an untrusted source."}, status=403
         )
 
-    html = _read_page(entry.manifest, entry.manifest.page)
-    if html is None:
+    path = _page_file(entry.manifest, entry.manifest.page)
+    if path is None:
         return web.json_response({"status": "error", "message": "Page file is missing"}, status=404)
 
-    return web.Response(text=html, content_type="text/plain")
+    return web.Response(text=path.read_text(encoding="utf-8"), content_type="text/plain",
+                        headers={"X-Doppler-Revision": _page_revision(entry.manifest, path)})
 
 
 def _read_page(manifest, page) -> str | None:
-    path = (manifest.path / page.entry).resolve()
-    # The manifest parser rejects escaping paths, but a symlink placed inside
-    # the plugin folder could still point outside it.
-    if not path.is_relative_to(manifest.path.resolve()) or not path.is_file():
-        return None
-    return path.read_text(encoding="utf-8")
+    path = _page_file(manifest, page)
+    return path.read_text(encoding="utf-8") if path else None
 
 # ---------------------------------------------------------------------
 
