@@ -45,9 +45,9 @@ MIN_PASSWORD_LENGTH = 8
 KEPT_SETTINGS = (("Main", "discord_bot_token"), ("Main", "home_guild_id"), ("Main", "multi_server"))
 
 RESTORE_DIR = "restore"
-# In the data directory, but not part of this bot's data. The registry and the
-# other bots' directories are only there for the main bot.
-_NOT_DATA = {RESTORE_DIR, "bots", "bots.json", "bots.tmp"}
+# In the data directory, but not part of this bot's data. The registry, the other
+# bots' directories and the staff are only there for the main bot.
+_NOT_DATA = {RESTORE_DIR, "bots", "bots.json", "bots.tmp", "staff.json", "staff.tmp"}
 _SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
 
 # How long an uploaded backup waits for a confirmation before it is deleted.

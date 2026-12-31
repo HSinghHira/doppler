@@ -8,14 +8,15 @@ import tempfile
 import time
 import httpx
 import psutil
+from dataclasses import asdict
 from datetime import datetime, timezone
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from pathlib import Path
 from typing import Annotated
 from dotenv import load_dotenv
 from utils.env_editor import update_env_file
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -29,10 +30,11 @@ from utils.i18n import get_translations
 from web import discord_profile
 
 from dopplerbot import __version__ as DOPPLER_VERSION
-from dopplerbot import backup, instances
+from dopplerbot import backup, instances, staff
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
-from dopplerbot.plugins.manifest import CURRENT_API_VERSION
+from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifestError, load_manifest
+from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, Access
 from dopplerbot import logs as bot_logs
 from discord import __version__ as discord_version
 
@@ -52,7 +54,46 @@ if not SESSION_SECRET_KEY:
     update_env_file("SESSION_SECRET_KEY", SESSION_SECRET_KEY)
     os.environ["SESSION_SECRET_KEY"] = SESSION_SECRET_KEY
 
-app = FastAPI(title="Bot Dashboard")
+# ---------------------------------------------------------------------
+
+# WHO MAY DO WHAT
+# Every route is for owners only unless it says otherwise with one of these, so
+# one that is added without a thought about staff is closed to them.
+
+def allows(role: str):
+    """Open a route to this role and the ones above it."""
+    def mark(endpoint):
+        endpoint.allows = role
+        return endpoint
+    return mark
+
+
+def anyone(endpoint):
+    """Open a route to people who have no access, or are not signed in."""
+    endpoint.allows = None
+    return endpoint
+
+
+async def authorize(connection: HTTPConnection) -> Access | None:
+    needed = getattr(connection.scope.get("endpoint"), "allows", OWNER)
+    if needed is None:
+        return None
+
+    access = await access_of(connection)
+    if access is not None and access.at_least(needed):
+        return access
+
+    if connection.scope["type"] == "websocket":
+        raise WebSocketException(code=4401 if access is None else 4403)
+    # Without any access AuthMiddleware has already answered.
+    if _is_api_path(connection.url.path):
+        raise HTTPException(status_code=403, detail="Your role does not allow this.")
+    raise HTTPException(status_code=303, headers={"Location": "/"})
+
+
+CurrentAccess = Annotated[Access, Depends(authorize)]
+
+app = FastAPI(title="Bot Dashboard", dependencies=[Depends(authorize)])
 
 # ---------------------------------------------------------------------
 
@@ -63,8 +104,10 @@ app = FastAPI(title="Bot Dashboard")
 bot_router = APIRouter()
 
 
-def current_bot(connection: HTTPConnection) -> BotInstance:
+async def current_bot(connection: HTTPConnection, access: CurrentAccess) -> BotInstance:
     bot_id = connection.path_params.get("bot_id", MAIN_BOT_ID)
+    if not access.may_use_bot(bot_id):
+        raise HTTPException(status_code=404, detail="No such bot.")
     if bot_id == MAIN_BOT_ID:
         return MAIN_BOT
     bot = instances.find(bot_id)
@@ -126,13 +169,15 @@ DISCORD_OAUTH_TOKEN_URL = "https://discord.com/api/oauth2/token"
 DISCORD_API_BASE = "https://discord.com/api/v10"
 DISCORD_DEVELOPER_PORTAL_URL = "https://discord.com/developers/applications"
 
-# In-memory CSRF state store: state -> expiry timestamp. Short-lived by design;
-# losing it on a restart just means an in-flight login needs retrying.
-_pending_login_states: dict[str, float] = {}
+# In-memory CSRF state store: state -> expiry timestamp and the browser it was
+# made for, so that nobody can be signed in through a link someone else started.
+# Short-lived by design; losing it on a restart just means an in-flight login
+# needs retrying.
+_pending_login_states: dict[str, tuple[float, str]] = {}
 LOGIN_STATE_TTL_SECONDS = 600
 
 # Paths reachable without being logged in.
-PUBLIC_PATHS = {"/auth/login", "/auth/callback"}
+PUBLIC_PATHS = {"/auth/login", "/auth/callback", "/auth/logout", "/auth/access", "/auth/request"}
 PUBLIC_PREFIXES = ("/static/",)
 # Reachable without a session only while setup is unfinished — there is no
 # token to log in with yet. Once it is done these fall back under the login
@@ -192,11 +237,70 @@ async def is_login_configured() -> bool:
     return bool(home_guild_id)
 
 
+# Whether Discord says that someone owns or administers the main server: what the
+# bot answered last, and when it was asked.
+_ADMIN_TTL = 60.0
+_admin_cache: dict[str, tuple[float, bool]] = {}
+
+
+async def ask_if_admin(user_id: str) -> bool | None:
+    """None when the bot cannot tell, because it is down or not connected yet."""
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{bot_api(MAIN_BOT)}/internal/check-admin", json={"user_id": user_id}, timeout=5.0
+            )
+        if response.status_code != 200:
+            return None
+        answer = response.json()
+    except Exception as e:
+        logging.warning("Could not ask the bot about dashboard access: %s", e)
+        return None
+    return answer.get("authorized", False) if answer.get("known", True) else None
+
+
+async def _still_admin(user_id: str) -> bool:
+    """Whether someone who signed in as an owner still is one.
+
+    Asked again every minute. While the bot cannot tell, the last answer holds:
+    an owner has to get in most of all when the bot is down.
+    """
+    asked_at, value = _admin_cache.get(user_id, (0.0, True))
+    if time.time() - asked_at < _ADMIN_TTL:
+        return value
+    answer = await ask_if_admin(user_id)
+    value = value if answer is None else answer
+    _admin_cache[user_id] = (time.time(), value)
+    return value
+
+
+async def access_of(connection: HTTPConnection) -> Access | None:
+    """What the person behind a request may do; None if that is nothing."""
+    if hasattr(connection.state, "access"):
+        return connection.state.access
+
+    session = connection.session
+    user_id = session.get("user_id", "")
+    if not await is_login_configured():
+        access = FULL_ACCESS
+    elif session.get("authorized") and await _still_admin(user_id):
+        access = FULL_ACCESS
+    else:
+        session.pop("authorized", None)
+        access = staff.access_for(user_id) if user_id else None
+    connection.state.access = access
+    return access
+
+
+def _is_api_path(path: str) -> bool:
+    # /bots/<id>/api/... is an API path like any other, and is answered as one.
+    return re.sub(r"^/bots/[^/]+", "", path).startswith(("/api/", "/ws/"))
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
-        # /bots/<id>/api/... is an API path like any other, and is answered as one.
-        is_api = re.sub(r"^/bots/[^/]+", "", path).startswith(("/api/", "/ws/"))
+        is_api = _is_api_path(path)
 
         if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
             return await call_next(request)
@@ -208,10 +312,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 return JSONResponse({"detail": "Setup required"}, status_code=503)
             return RedirectResponse("/setup")
 
-        if not await is_login_configured():
-            return await call_next(request)
-
-        if not request.session.get("authorized"):
+        if await access_of(request) is None:
             if is_api:
                 return JSONResponse({"detail": "Not authenticated"}, status_code=401)
             return RedirectResponse("/auth/login")
@@ -329,17 +430,20 @@ def forget_identities() -> None:
 async def _signed_in(request: Request) -> dict:
     """Who is logged in, for the menu in the corner of every page."""
     return {
+        "role": (await access_of(request)).role,
         "logged_in_username": request.session.get("username", ""),
         "logged_in_avatar": await get_user_avatar(request.session.get("user_id", "")),
     }
 
 
 @app.get("/bots/{bot_id}", response_class=HTMLResponse)
-async def get_dashboard(request: Request, bot: CurrentBot):
+@allows(MODERATOR)
+async def get_dashboard(request: Request, bot: CurrentBot, access: CurrentAccess):
     bot_info = await get_bot_info(bot)
 
-    settings_main = await get_settings_by_category("Main", bot_id=bot.id)
-    settings_modules = await get_settings_by_category("Modules", bot_id=bot.id)
+    # Both hold keys, and the page only has a place for them when it is the owner's.
+    settings_main = await get_settings_by_category("Main", bot_id=bot.id) if access.is_owner else {}
+    settings_modules = await get_settings_by_category("Modules", bot_id=bot.id) if access.is_owner else {}
 
     t = get_translations("en")
 
@@ -353,8 +457,8 @@ async def get_dashboard(request: Request, bot: CurrentBot):
             "is_main": bot.is_main,
             "settings_main": settings_main,
             "settings_modules": settings_modules,
-            "discord_token": await bot_token(bot),
-            "discord_client_secret": os.getenv("DISCORD_CLIENT_SECRET", "") if bot.is_main else "",
+            "discord_token": await bot_token(bot) if access.is_owner else "",
+            "discord_client_secret": os.getenv("DISCORD_CLIENT_SECRET", "") if access.is_owner and bot.is_main else "",
             **await _signed_in(request),
         }
     )
@@ -382,6 +486,7 @@ def _added_bot(bot: BotInstance) -> BotInstance:
 
 
 @app.get("/", response_class=HTMLResponse)
+@allows(MODERATOR)
 async def get_home(request: Request):
     return templates.TemplateResponse(
         request=request,
@@ -396,7 +501,8 @@ async def get_home(request: Request):
 
 
 @app.get("/api/bots")
-async def list_bots():
+@allows(MODERATOR)
+async def list_bots(access: CurrentAccess):
     async def describe(bot: BotInstance) -> dict:
         info, stats = await asyncio.gather(
             get_bot_info(bot), _bot_stats(bot) if bot.enabled else asyncio.sleep(0)
@@ -417,10 +523,14 @@ async def list_bots():
             "server": _server_names(stats),
             "plugins_running": stats.get("plugins_running"),
             "latency_ms": stats.get("latency_ms"),
-            "invite_url": _invite_url(client_id) if online and not guild_count else None,
+            "invite_url": _invite_url(client_id) if access.is_owner and online and not guild_count else None,
         }
 
-    return JSONResponse({"bots": await asyncio.gather(*map(describe, instances.load_all()))})
+    listed = [bot for bot in instances.load_all() if access.may_use_bot(bot.id)]
+    answer = {"bots": await asyncio.gather(*map(describe, listed))}
+    if access.is_owner:
+        answer["waiting"] = sum(m.status == staff.PENDING for m in staff.load()[1])
+    return JSONResponse(answer)
 
 
 @app.post("/api/bots")
@@ -478,6 +588,84 @@ async def remove_bot(bot: CurrentBot):
     await close_db(bot.id)
     _identity_cache.pop(f"bot:{bot.id}", None)
     return JSONResponse({"status": "ok"})
+
+
+# ---------------------------------------------------------------------
+
+# STAFF
+# Who has signed up, and what an owner lets them do. See dopplerbot/staff.py.
+
+class SignupOpenPayload(BaseModel):
+    open: bool
+
+
+class StaffAccessPayload(BaseModel):
+    role: str
+    bots: list[str]
+    plugins: list[str] = []
+
+
+def _staff_call(function, *args) -> JSONResponse:
+    try:
+        function(*args)
+    except staff.StaffError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="This person is no longer on the list.") from e
+    return JSONResponse({"status": "ok"})
+
+
+def _plugins_with_pages() -> list[dict]:
+    """Read from the installed files, so it does not take a running bot."""
+    found = []
+    for manifest_file in sorted((BASE_DIR / "plugins").glob("*/plugin.json")):
+        try:
+            manifest = load_manifest(manifest_file.parent)
+        except PluginManifestError:
+            continue
+        if manifest.page:
+            found.append({"id": manifest.id, "name": manifest.page.title, "icon": manifest.page.icon})
+    return found
+
+
+@app.get("/staff", response_class=HTMLResponse)
+async def staff_page(request: Request):
+    return templates.TemplateResponse(
+        request=request, name="staff.html", context={"t": get_translations("en"), **await _signed_in(request)}
+    )
+
+
+@app.get("/api/staff")
+async def list_staff():
+    signup_open, members = staff.load()
+    bots = instances.load_all()
+    infos = await asyncio.gather(*map(get_bot_info, bots))
+    return JSONResponse({
+        "open": signup_open,
+        "members": [asdict(member) for member in members],
+        "bots": [{"id": bot.id, "name": info["global_name"]} for bot, info in zip(bots, infos)],
+        "plugins": _plugins_with_pages(),
+    })
+
+
+@app.post("/api/staff/open")
+async def set_signup_open(payload: SignupOpenPayload):
+    return _staff_call(staff.set_open, payload.open)
+
+
+@app.post("/api/staff/{user_id}")
+async def allow_staff(user_id: str, payload: StaffAccessPayload):
+    return _staff_call(staff.allow, user_id, payload.role, payload.bots, payload.plugins)
+
+
+@app.post("/api/staff/{user_id}/decline")
+async def decline_staff(user_id: str):
+    return _staff_call(staff.decline, user_id)
+
+
+@app.delete("/api/staff/{user_id}")
+async def remove_staff(user_id: str):
+    return _staff_call(staff.remove, user_id)
 
 
 # ---------------------------------------------------------------------
@@ -702,6 +890,7 @@ DOCS_SOURCE = BASE_DIR / "documentation.md"
 
 
 @app.get("/docs/plugins", response_class=HTMLResponse)
+@allows(MODERATOR)
 async def plugin_api_docs(request: Request):
     # toc_depth 2-2 keeps the sidebar to the section headings. Without it every
     # entry nests under the document's single h1, which is not a useful menu.
@@ -988,8 +1177,22 @@ class PluginSettingsPayload(BaseModel):
 
 
 @bot_router.get("/api/plugins")
-async def list_plugins(bot: CurrentBot, guild: str = ""):
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugins", {"guild": guild}))
+@allows(MANAGER)
+async def list_plugins(bot: CurrentBot, access: CurrentAccess, guild: str = ""):
+    answer = await _call_bot(bot, "GET", "/internal/plugins", {"guild": guild})
+    if not access.is_owner:
+        for plugin in answer["plugins"]:
+            _withhold_secrets(plugin)
+    return JSONResponse(answer)
+
+
+def _withhold_secrets(plugin: dict) -> None:
+    """Leave only what a manager may see of a plugin's settings."""
+    schema = [field for field in plugin["settings_schema"] if field["type"] != "secret"]
+    plugin["secrets_withheld"] = len(schema) < len(plugin["settings_schema"])
+    plugin["settings_schema"] = schema
+    shown = {field["key"] for field in schema}
+    plugin["values"] = {key: value for key, value in plugin["values"].items() if key in shown}
 
 
 @bot_router.post("/api/plugins/rescan")
@@ -999,6 +1202,7 @@ async def rescan_plugins(bot: CurrentBot):
 
 
 @bot_router.post("/api/plugins/toggle")
+@allows(MANAGER)
 async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload):
     return JSONResponse(await _call_bot(
         bot, "POST", "/internal/plugins/toggle",
@@ -1013,7 +1217,14 @@ async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload):
 
 
 @bot_router.post("/api/plugins/settings")
-async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload):
+@allows(MANAGER)
+async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload, access: CurrentAccess):
+    if not access.is_owner:
+        plugins = (await _call_bot(bot, "GET", "/internal/plugins", {"guild": payload.guild}))["plugins"]
+        shown = {field["key"] for plugin in plugins if plugin["id"] == payload.plugin
+                 for field in plugin["settings_schema"] if field["type"] != "secret"}
+        if not shown.issuperset(payload.values):
+            raise HTTPException(status_code=403, detail="Only an owner can change this setting.")
     return JSONResponse(await _call_bot(
         bot, "POST", "/internal/plugins/settings",
         {"plugin": payload.plugin, "values": payload.values, "guild": payload.guild},
@@ -1078,12 +1289,14 @@ async def uninstall_plugin(bot: CurrentBot, payload: PluginActionPayload):
     return JSONResponse(result)
 
 @bot_router.get("/api/bot-info")
+@allows(MODERATOR)
 async def bot_info(bot: CurrentBot):
     """The bot's name and avatar, for plugin pages to render alongside a preview."""
     return JSONResponse(await get_bot_info(bot))
 
 
 @bot_router.get("/api/guild/options")
+@allows(MODERATOR)
 async def guild_options(bot: CurrentBot, guild: str = ""):
     """Channels, categories and roles of a server, for the pickers."""
     return JSONResponse(await _call_bot(bot, "GET", "/internal/guild/options", {"guild": guild}))
@@ -1098,10 +1311,11 @@ class LeaveServerPayload(BaseModel):
 
 
 @bot_router.get("/api/servers")
-async def list_servers(bot: CurrentBot):
+@allows(MODERATOR)
+async def list_servers(bot: CurrentBot, access: CurrentAccess):
     data = await _call_bot(bot, "GET", "/internal/servers")
     client_id = await get_discord_client_id() if bot.is_main else bot.id
-    return JSONResponse({**data, "invite_url": _invite_url(client_id)})
+    return JSONResponse({**data, "invite_url": _invite_url(client_id) if access.is_owner else None})
 
 
 @bot_router.post("/api/servers/several")
@@ -1118,18 +1332,32 @@ async def leave_server(bot: CurrentBot, payload: LeaveServerPayload):
 
 
 @bot_router.get("/api/plugin-pages")
-async def list_plugin_pages(bot: CurrentBot, guild: str = ""):
-    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-pages", {"guild": guild}))
+@allows(MODERATOR)
+async def list_plugin_pages(bot: CurrentBot, access: CurrentAccess, guild: str = ""):
+    answer = await _call_bot(bot, "GET", "/internal/plugin-pages", {"guild": guild})
+    answer["pages"] = [page for page in answer["pages"] if access.may_open_page(page["plugin"])]
+    return JSONResponse(answer)
+
+
+def _check_page_access(access: Access, plugin_id: str, path: str = "") -> None:
+    # Dot segments are resolved on the way to the bot, and would lead out of
+    # this plugin's endpoints to another's, or to the bot's own.
+    if {".", ".."} & {plugin_id, *path.split("/")}:
+        raise HTTPException(status_code=404, detail="No such page.")
+    if not access.may_open_page(plugin_id):
+        raise HTTPException(status_code=403, detail="You have no access to this plugin's page.")
 
 
 @bot_router.get("/api/plugin-page/{plugin_id}")
-async def get_plugin_page(bot: CurrentBot, plugin_id: str):
+@allows(MODERATOR)
+async def get_plugin_page(bot: CurrentBot, plugin_id: str, access: CurrentAccess):
     """The plugin's own HTML, returned as text for the dashboard to sandbox.
 
     Deliberately not served as text/html at its own URL: that would give it the
     dashboard's origin, which is exactly what the sandbox exists to prevent.
     """
-    url = f"{bot_api(bot)}/internal/plugin-page/{plugin_id}"
+    _check_page_access(access, plugin_id)
+    url = f"{bot_api(bot)}/internal/plugin-page/{quote(plugin_id, safe='')}"
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(url, timeout=15.0)
@@ -1153,13 +1381,15 @@ async def list_plugin_endpoints(bot: CurrentBot):
 # a catch-all there would shadow it.
 @bot_router.api_route("/api/plugin/{plugin_id}/{path:path}",
                methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, request: Request):
+@allows(MODERATOR)
+async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, request: Request, access: CurrentAccess):
     """Forward to a plugin's own endpoint, behind the dashboard's login.
 
     The body is streamed through untouched so a plugin can accept uploads as
     well as JSON.
     """
-    url = f"{bot_api(bot)}/internal/plugin/{plugin_id}/{path}"
+    _check_page_access(access, plugin_id, path)
+    url = f"{bot_api(bot)}/internal/plugin/{quote(plugin_id, safe='')}/{quote(path)}"
     headers = {
         k: v for k, v in request.headers.items()
         if k.lower() in ("content-type", "accept", "x-doppler-guild")
@@ -1262,6 +1492,7 @@ async def schedule_restart():
 
 # DASHBOARD STATS (host CPU/RAM + the bot process's own uptime/latency)
 @bot_router.get("/api/stats")
+@allows(MODERATOR)
 async def get_stats(bot: CurrentBot):
     mem = psutil.virtual_memory()
 
@@ -1282,13 +1513,7 @@ async def get_stats(bot: CurrentBot):
 # pushes new lines to the browser over a WebSocket.
 @bot_router.websocket("/ws/logs")
 async def stream_logs(bot: CurrentBot, websocket: WebSocket):
-    # AuthMiddleware doesn't run for WebSocket connections, so the same check
-    # (including the same bypass while login isn't configured yet) is repeated
-    # here. SessionMiddleware itself does populate the session for WebSockets.
-    if await is_login_configured() and not websocket.session.get("authorized"):
-        await websocket.close(code=4401)
-        return
-
+    # AuthMiddleware doesn't run for WebSocket connections; authorize() does.
     await websocket.accept()
 
     try:
@@ -1488,7 +1713,13 @@ async def download_diagnostics(bot: CurrentBot):
 # thing to get wrong, so the page spells that address out with a copy button
 # and links straight to the right Developer Portal page.
 @app.get("/auth/login", response_class=HTMLResponse)
+@anyone
 async def auth_login(request: Request):
+    # Someone who is signed in already belongs on the page that says what they
+    # can do next. That page has the way to another account.
+    if request.session.get("user_id") and not request.query_params.get("error_message") and is_setup_complete():
+        return RedirectResponse("/auth/access" if await access_of(request) is None else "/")
+
     redirect_uri = f"{str(request.base_url).rstrip('/')}/auth/callback"
     client_id = await get_discord_client_id()
 
@@ -1499,6 +1730,7 @@ async def auth_login(request: Request):
     )
 
     context = {
+        "t": get_translations("en"),
         "redirect_uri": redirect_uri,
         "portal_url": portal_url,
         "error": request.query_params.get("error_message"),
@@ -1511,7 +1743,11 @@ async def auth_login(request: Request):
         return templates.TemplateResponse(request=request, name="login.html", context=context)
 
     state = secrets.token_urlsafe(24)
-    _pending_login_states[state] = time.time() + LOGIN_STATE_TTL_SECONDS
+    now = time.time()
+    for old in [s for s, (expiry, _) in _pending_login_states.items() if expiry < now]:
+        del _pending_login_states[old]
+    browser = request.session.setdefault("browser", secrets.token_urlsafe(16))
+    _pending_login_states[state] = (now + LOGIN_STATE_TTL_SECONDS, browser)
 
     params = {
         "client_id": client_id,
@@ -1528,8 +1764,10 @@ async def auth_login(request: Request):
 
 # DASHBOARD LOGIN: OAuth2 callback — exchanges the code, then asks the bot
 # container whether this Discord account owns the home guild or has
-# Administrator there before granting a session.
+# Administrator there. Anyone else is signed in too, but has only the access an
+# owner gave them; without any, all they see is the page to ask for it.
 @app.get("/auth/callback", response_class=HTMLResponse)
+@anyone
 async def auth_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
     def deny(message: str):
         return RedirectResponse(f"/auth/login?{urlencode({'error_message': message})}")
@@ -1537,8 +1775,8 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
     if error:
         return deny("Login was cancelled.")
 
-    expiry = _pending_login_states.pop(state or "", None)
-    if not expiry or expiry < time.time():
+    expiry, browser = _pending_login_states.pop(state or "", (0.0, ""))
+    if expiry < time.time() or browser != request.session.get("browser"):
         return deny("That login link expired or was already used. Please try again.")
 
     client_id = await get_discord_client_id()
@@ -1574,31 +1812,75 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
         return deny("Discord rejected the login. Double-check the Client Secret and the redirect URI below.")
 
     user_id = user["id"]
+    name = user.get("global_name") or user.get("username", "")
+    profile = (user_id, name, user.get("username", ""), _avatar_url(user_id, user.get("avatar")))
 
-    try:
-        async with httpx.AsyncClient() as client:
-            check_res = await client.post(
-                f"{bot_api(MAIN_BOT)}/internal/check-admin",
-                json={"user_id": user_id},
-                timeout=5.0,
-            )
-            authorized = check_res.status_code == 200 and check_res.json().get("authorized", False)
-    except Exception as e:
-        print(f"Failed to check admin status with the bot container: {e}")
-        return deny("Couldn't reach the bot to verify your permissions. Is it running?")
+    is_admin = await ask_if_admin(user_id)
+    if is_admin is None and staff.access_for(user_id) is None:
+        # This may well be the owner, who must not be taken for a stranger.
+        return deny("Couldn't ask the bot whether you own the server. Is it running, and in its server? Try again in a moment.")
 
-    if not authorized:
-        return deny(f"{user.get('username', 'That account')} isn't the server owner or an administrator.")
-
-    request.session["authorized"] = True
+    request.session.clear()
     request.session["user_id"] = user_id
-    request.session["username"] = user.get("global_name") or user.get("username", "")
+    request.session["username"] = name
+    if is_admin:
+        request.session["authorized"] = True
+        _admin_cache[user_id] = (time.time(), True)
+    else:
+        staff.refresh(*profile)
+        if staff.access_for(user_id) is None:
+            # Kept for when they ask for access.
+            request.session["profile"] = profile
+            return RedirectResponse("/auth/access")
 
     return RedirectResponse("/")
 
 # ---------------------------------------------------------------------
 
+# SIGNING UP: what someone without access sees, and their request for it.
+@app.get("/auth/access", response_class=HTMLResponse)
+@anyone
+async def access_page(request: Request):
+    user_id = request.session.get("user_id", "")
+    if not user_id:
+        return RedirectResponse("/auth/login")
+    if await access_of(request) is not None:
+        return RedirectResponse("/")
+
+    member = staff.find(user_id)
+    status = member.status if member else "new" if staff.load()[0] else "closed"
+    return templates.TemplateResponse(
+        request=request,
+        name="access.html",
+        context={
+            "t": get_translations("en"),
+            "status": status,
+            "error": request.query_params.get("error_message"),
+            "username": request.session.get("username", ""),
+            "avatar_url": (request.session.get("profile") or [None])[-1],
+        },
+    )
+
+
+@app.post("/auth/request")
+@anyone
+async def request_access(request: Request):
+    # Missing for someone who came in as an owner and no longer is one. Signing
+    # in again gets it, together with a fresh answer from Discord.
+    profile = request.session.get("profile")
+    if not profile:
+        request.session.clear()
+        return RedirectResponse("/auth/login", status_code=303)
+    try:
+        staff.ask(*profile)
+    except staff.StaffError as e:
+        return RedirectResponse(f"/auth/access?{urlencode({'error_message': str(e)})}", status_code=303)
+    return RedirectResponse("/auth/access", status_code=303)
+
+# ---------------------------------------------------------------------
+
 @app.get("/auth/logout")
+@anyone
 async def auth_logout(request: Request):
     request.session.clear()
     return RedirectResponse("/auth/login")

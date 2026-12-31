@@ -249,7 +249,8 @@ async def handle_check_admin(request):
         return web.json_response({"status": "error", "message": "Invalid user_id"}, status=400)
 
     if not bot.guilds:
-        return web.json_response({"authorized": False})
+        # Still connecting, or not invited yet. Not the same as a no.
+        return web.json_response({"authorized": False, "known": False})
 
     guild = bot.guilds[0]
     try:
