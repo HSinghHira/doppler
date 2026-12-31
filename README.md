@@ -14,6 +14,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Quick start (Docker)](#quick-start-docker)
 - [Running several bots](#running-several-bots)
 - [Staff](#staff)
+- [Activity](#activity)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
 - [Writing a plugin](documentation.md) — the API reference
@@ -298,7 +299,7 @@ approves them under **Staff** on the home page, with a role and the bots it is f
 | Turn plugins on and off, change their settings | | ✓ | ✓ |
 | Keys and passwords in plugin settings | | | ✓ |
 | Install plugins, bot settings, tokens, AI keys, log, backups | | | ✓ |
-| Add bots, approve staff | | | ✓ |
+| Add bots, approve staff, see the activity history | | | ✓ |
 
 - **Owners** are the owner and the Administrators of the main bot's main server.
   That comes from Discord, is checked again every minute, and is not on the list.
@@ -310,6 +311,21 @@ approves them under **Staff** on the home page, with a role and the bots it is f
   off altogether.
 - The list is in `savedata/staff.json` and not part of a backup.
 
+## Activity
+
+**Activity** on the home page lists who changed what in the dashboard, and when: bots,
+plugins and their settings, servers, staff, tokens, sources and backups. Only owners
+can open it.
+
+- For switches, numbers and menus it has the old and the new value. For anything else,
+  such as texts, channels and keys, it only says that it changed.
+- Actions on a plugin's own page appear as "Used Tickets" with the address of the
+  action, because only the plugin knows what it did. The same action by the same
+  person is listed once a minute at most.
+- What people do in Discord itself, such as using a command, is not in it.
+- It is in `savedata/history.jsonl`, not part of a backup, and cannot be cleared from
+  the dashboard. The oldest entries go once there are many thousands, at 4 MB.
+
 ## Backup and restore
 
 Each bot has a **Backup** section under Settings.
@@ -320,7 +336,7 @@ Each bot has a **Backup** section under Settings.
   file is encrypted with a password you choose. There is no way to open it
   without that password.
 - Not in the file: the Discord bot token, the client secret, the AI provider
-  keys, the staff list, which servers the bot may stay in, and the plugins'
+  keys, the staff list, the activity history, which servers the bot may stay in, and the plugins'
   code. A plugin that is missing after a restore finds its data again once it is
   installed.
 - Restoring replaces everything a backup covers and restarts the bot. What was

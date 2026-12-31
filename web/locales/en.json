@@ -67,6 +67,17 @@
         "plugins_hint": "They can use everything on these pages, including any settings there.",
         "bots": "Bots"
     },
+    "history": {
+        "title": "Activity",
+        "description": "Who changed what in this dashboard, and when. Tokens, keys and texts are never kept here, only that they changed.",
+        "person": "Person",
+        "everyone": "Everyone",
+        "bot": "Bot",
+        "all_bots": "All bots",
+        "search": "Search",
+        "loading": "Loading activity...",
+        "older": "Show older"
+    },
     "nav": {
         "menu": "Menu",
         "open": "Open the menu",

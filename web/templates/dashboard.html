@@ -68,7 +68,10 @@
         <nav>
             {{ nav_link('stats', t.tabs.stats) }}
             {% if role != 'moderator' %}{{ nav_link('plugins', t.tabs.plugins) }}{% endif %}
-            {% if is_owner %}{{ nav_link('settings', t.tabs.settings) }}{% endif %}
+            {% if is_owner %}{{ nav_link('settings', t.tabs.settings) }}
+            <a href="/history?bot={{ bot_id }}" class="nav-link">
+                <span class="nav-icon" aria-hidden="true">🕘</span><span>{{ t.history.title }}</span>
+            </a>{% endif %}
             <!-- Plugin pages, grouped by author; see PLUGIN PAGES in script.js. -->
             <div id="pluginNav"></div>
         </nav>
