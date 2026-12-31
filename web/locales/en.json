@@ -47,6 +47,22 @@
         "save": "💾 Save the main settings",
         "tab1": "🌐 Main Settings",
         "tab4": "🔑 API & System",
+        "tab_backup": "💾 Backup",
+        "backup": {
+            "create_title": "Make a backup",
+            "create_description": "One file with this bot's settings, which plugins are on, and everything its plugins have stored. The bot keeps running.",
+            "password": "Password for the file",
+            "password_hint": "At least 8 characters. Plugins may store keys of their own, so the whole file is encrypted. Without this password it cannot be opened by anyone, so keep it somewhere safe.",
+            "create": "⬇ Download backup",
+            "not_included": "Not in the file: the Discord bot token, the client secret, the AI provider keys, which servers the bot may stay in, and the plugins' code.",
+            "restore_title": "Restore a backup",
+            "restore_description": "Replaces all of this bot's settings and plugin data with what is in the file. You can check what it contains before anything changes.",
+            "file": "Backup file",
+            "restore_password": "Its password",
+            "restore": "Check the file",
+            "undo_title": "Undo the last restore",
+            "undo": "↩ Undo restore"
+        },
         "main_settings": {
             "title": "Main Settings",
             "sub_title2": "Home Guild ID",

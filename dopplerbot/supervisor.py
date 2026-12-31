@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from dopplerbot import instances
+from dopplerbot import backup, instances
 
 log = logging.getLogger("supervisor")
 
@@ -140,6 +140,20 @@ async def stop_sidecars(bot_id: str) -> None:
         log.warning("Could not stop the services of bot %s: %s", bot_id, e)
 
 
+async def restore(bot_id: str, process: BotProcess | None) -> None:
+    """Put a backup in place that was confirmed on the dashboard."""
+    log.info("Restoring bot %s from a backup.", bot_id)
+    if process is not None:
+        await process.stop()
+    # Started again by their plugins, with the settings that were restored.
+    await stop_sidecars(bot_id)
+    try:
+        await asyncio.to_thread(backup.apply_pending, bot_id)
+    except Exception:
+        # Only bookkeeping can fail here, and it must not take the other bots down.
+        log.exception("Could not finish restoring bot %s", bot_id)
+
+
 async def supervise(shutdown: asyncio.Event) -> None:
     running: dict[str, BotProcess] = {}
     registry_error = None
@@ -147,7 +161,9 @@ async def supervise(shutdown: asyncio.Event) -> None:
     while not shutdown.is_set():
         wanted = None
         try:
-            wanted = {b.id: b for b in instances.load_all() if b.enabled}
+            bots = instances.load_all()
+            known = [b.id for b in bots]
+            wanted = {b.id: b for b in bots if b.enabled}
             registry_error = None
         except Exception as e:
             # Leave the added bots exactly as they are until it can be read.
@@ -162,6 +178,10 @@ async def supervise(shutdown: asyncio.Event) -> None:
                        if i not in wanted or wanted[i].revision != p.bot.revision]
             await asyncio.gather(*(running.pop(i).stop() for i in stopped))
             await asyncio.gather(*(stop_sidecars(i) for i in stopped if i not in wanted))
+
+            # Stopped bots too: their data can be restored without starting them.
+            restoring = [i for i in known if backup.is_pending(i)]
+            await asyncio.gather(*(restore(i, running.pop(i, None)) for i in restoring))
 
             for bot_id, bot in wanted.items():
                 if bot_id not in running:

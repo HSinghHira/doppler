@@ -4,6 +4,7 @@ import os
 import platform
 import re
 import secrets
+import tempfile
 import time
 import httpx
 import psutil
@@ -14,11 +15,12 @@ from pathlib import Path
 from typing import Annotated
 from dotenv import load_dotenv
 from utils.env_editor import update_env_file
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import markdown
+from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
@@ -26,7 +28,7 @@ from pydantic import BaseModel
 from utils.i18n import get_translations
 
 from dopplerbot import __version__ as DOPPLER_VERSION
-from dopplerbot import instances
+from dopplerbot import backup, instances
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION
@@ -467,6 +469,7 @@ async def remove_bot(bot: CurrentBot):
     """Stop a bot and forget its token. Its settings stay on disk."""
     instances.remove(_added_bot(bot).id)
     await set_settings("discord_bot_token", "", "Main", bot_id=bot.id)
+    await asyncio.to_thread(backup.forget_requests, bot.id)
     await close_db(bot.id)
     _identity_cache.pop(f"bot:{bot.id}", None)
     return JSONResponse({"status": "ok"})
@@ -1072,6 +1075,75 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
         status_code=response.status_code,
         media_type=response.headers.get("content-type"),
     )
+
+# ---------------------------------------------------------------------
+
+# BACKUP AND RESTORE
+# Making and checking a backup happens here, on the files both containers share,
+# so it works while the bot is down. The supervisor puts a confirmed one in
+# place; see dopplerbot/backup.py.
+
+class BackupPayload(BaseModel):
+    password: str
+
+
+async def _backup_call(function, *args):
+    """Run one step off the event loop: they read and write a lot of files."""
+    try:
+        return await asyncio.to_thread(function, *args)
+    except backup.BackupError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@bot_router.post("/api/backup")
+async def create_backup(bot: CurrentBot, payload: BackupPayload):
+    name = (await get_bot_info(bot))["global_name"]
+    handle, path = tempfile.mkstemp(suffix=".doppler-backup")
+    os.close(handle)
+    path = Path(path)
+    try:
+        await _backup_call(backup.create, bot.id, name, payload.password, path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "bot"
+    filename = f"{slug}-{datetime.now():%Y-%m-%d-%H%M}.doppler-backup"
+    return FileResponse(path, filename=filename, media_type="application/octet-stream",
+                        background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@bot_router.get("/api/backup/status")
+async def backup_status(bot: CurrentBot):
+    return JSONResponse(await _backup_call(backup.status, bot.id))
+
+
+@bot_router.post("/api/backup/check")
+async def check_backup(bot: CurrentBot, file: UploadFile = File(...), password: str = Form(...)):
+    """Unpack an uploaded backup and say what is in it. Nothing changes yet."""
+    found = await _backup_call(backup.check, bot.id, file.file, password)
+    # A backup says which plugins were on, but does not contain their code.
+    missing = [p for p in found["plugins"] if not (BASE_DIR / "plugins" / p).is_dir()]
+    return JSONResponse({**found, "missing_plugins": missing})
+
+
+@bot_router.post("/api/backup/discard")
+async def discard_backup(bot: CurrentBot):
+    await _backup_call(backup.discard, bot.id)
+    return JSONResponse({"status": "ok"})
+
+
+@bot_router.post("/api/backup/restore")
+async def restore_backup(bot: CurrentBot):
+    """Hand the checked backup to the supervisor, which restarts the bot on it."""
+    await _backup_call(backup.confirm, bot.id)
+    return JSONResponse({"status": "ok"})
+
+
+@bot_router.post("/api/backup/undo")
+async def undo_restore(bot: CurrentBot):
+    await _backup_call(backup.undo, bot.id)
+    return JSONResponse({"status": "ok"})
 
 # ---------------------------------------------------------------------
 

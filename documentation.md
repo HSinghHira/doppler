@@ -290,6 +290,12 @@ running your plugin has its own.
 deliberately share with the dashboard. The main bot's also contains the other
 bots' folders, under `bots/`, so do not walk it.
 
+Everything in both, `ctx.db` included, is part of the bot's backup. A restore
+swaps it while the bot is stopped, so a plugin only ever sees it change between
+two starts. Databases are copied safely while in use, but other files are copied
+as they are at that moment: write a new file and rename it over the old one. Put
+downloads and caches in a temporary folder instead, or they end up in the backup.
+
 ### `ctx.has_plugin(plugin_id)`
 
 Whether this bot uses another plugin. True from the first time it is turned on

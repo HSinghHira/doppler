@@ -281,6 +281,25 @@ as the first: **Server Members** and **Message Content**.
   affecting each other by accident, but a plugin running in one can read the
   others' data, tokens included.
 
+## Backup and restore
+
+Each bot has a **Backup** section under Settings.
+
+- A backup is one file with the bot's settings, which plugins are on, and all of
+  its plugins' databases and files. It can be made while the bot is running.
+- Plugins can store keys of their own, such as music worker tokens, so the whole
+  file is encrypted with a password you choose. There is no way to open it
+  without that password.
+- Not in the file: the Discord bot token, the client secret, the AI provider
+  keys, which servers the bot may stay in, and the plugins' code. A plugin that
+  is missing after a restore finds its data again once it is installed.
+- Restoring replaces everything a backup covers and restarts the bot. What was
+  there before is kept until the next restore, so the last one can be undone.
+  That copy takes up disk space, in `savedata/restore/`.
+- A backup can be restored onto a different bot or install, for example to move
+  to another server. Channel and role settings still name the old Discord
+  server's channels and roles unless the bot is in the same one.
+
 ## Configuration
 
 | `.env` variable | Required | Notes |
