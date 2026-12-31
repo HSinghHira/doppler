@@ -12,11 +12,12 @@ install actually implements shown in the header.
 - [The Plugin class](#the-plugin-class)
 - [Settings](#settings)
 - [The context](#the-context)
-- [Images](#images)
+- [Drawing images](#drawing-images)
 - [Python packages](#python-packages)
 - [Several servers](#several-servers)
 - [Several bots](#several-bots)
 - [Pages](#pages)
+- [Public pages](#public-pages)
 - [Sidecar services](#sidecar-services)
 - [Publishing](#publishing)
 - [What plugins may do](#what-plugins-may-do)
@@ -112,13 +113,14 @@ without importing its Python.
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
 | `per_server` | no | Whether the plugin can serve several servers, each with its own settings. Defaults to false, which keeps it in the main server — see [Several servers](#several-servers). Since API 2.4. |
 | `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
+| `public_page` | no | A page anyone may open without logging in, once an owner turns it on — see [Public pages](#public-pages). Same fields as `page`. Since API 2.6. |
 | `services` | no | Sidecar containers — see [Sidecar services](#sidecar-services). |
 
 ### Version compatibility
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.5. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.6. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
@@ -128,7 +130,11 @@ does not have, so a plugin asking for 2.2 is refused.
 
 | Version | Added |
 | --- | --- |
-| 2.6 | Text on images in any language: `images`. Python packages from `requirements`, once approved |
+| 2.6 | Text on images in any language: `drawing`. Python packages from `requirements`, once approved |
+| 2.6 | `changes` in a source's catalogue, shown with the update notice — see [Updates](#updates) |
+| 2.6 | Pages without a login: `public_page`, `ctx.add_public_endpoint()` |
+| 2.6 | Settings: `channels`, `categories`, `roles`, `color` and `image` types, and `section`. Uploads up to 15 MB, and files in `doppler.call()` |
+| 2.6 | Members' online status and activity: `ctx.can_see_presence` |
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
@@ -194,6 +200,7 @@ PluginSetting(
     min=0, max=100, step=1,       # numeric types
     hidden=False,                 # persisted, but not shown in the panel
     shared=False,                 # one value for all servers; API 2.4
+    section="Logging",            # heading to show it under; API 2.6
 )
 ```
 
@@ -215,6 +222,9 @@ that no longer exists in the guild stays selected and is labelled as missing,
 rather than being quietly replaced. If the bot cannot be reached the field falls
 back to a plain id box.
 
+Settings with the same `section` are shown together under that heading, at the
+place of the first one. The others stay where you declared them.
+
 ### SettingType
 
 | Type | Renders as |
@@ -230,6 +240,19 @@ back to a plain id box.
 | `channel` | A channel of the server, picked from a list grouped by category. Read back as an `int`. |
 | `category` | A category of the server, picked from a list. Read back as an `int`. |
 | `role` | A role of the server, picked from a list. Read back as an `int`. |
+| `channels`, `categories`, `roles` | Several of them, picked one after another. Read back as a `list[int]`, in the order they were added. `set` also takes the Discord objects. Since API 2.6. |
+| `color` | A colour picker with a box for the code. Read back as `"#rrggbb"`, which `discord.Colour.from_str` and Pillow take. Left empty, it is your default, or `""` without one. Since API 2.6. |
+| `image` | An uploaded PNG, JPEG, GIF or WebP of up to 10 MB, with a preview. Read back as the `Path` of the file, or `None`. Since API 2.6. |
+
+A `channel`, `category` or `role` setting can become its plural under the same
+key: what was chosen is kept, as a list of one. The default is then a list too,
+such as `default=()`.
+
+An image has no `default`; use `await self.settings.get("banner") or MY_OWN_FILE`.
+Read the path each time you need it, because the file is deleted when another one
+is uploaded. `set` takes the image as `bytes` or a `Path`, and `None` removes it.
+The file name says which of the four formats it is, but only its first bytes were
+checked: it can still be damaged, so handle errors when you open it.
 
 ## The context
 
@@ -294,6 +317,11 @@ self.ctx.add_endpoint("GET", "/items", self.list_items)
 > author has not been vouched for. Raises `PermissionError` otherwise — catch it
 > and carry on if the rest of your plugin works without the page.
 
+### `ctx.add_public_endpoint(path, handler)`
+
+*Since plugin API 2.6.* Something your public page can read, without a login. See
+[Public pages](#public-pages).
+
 ### `ctx.request_user(request)`
 
 *Since plugin API 2.5.* Who is signed in to the dashboard, inside an endpoint's
@@ -355,19 +383,37 @@ if self.ctx.has_plugin("verifier"):
     ...  # leave unverified members alone
 ```
 
+### `ctx.can_see_presence`
+
+*Since plugin API 2.6.* Whether the bot sees who is online and what they are doing.
+That is off unless the operator turns on **Settings → Main Settings → See online
+status and activity**, and Discord allows it. While it is off nothing fails: every
+member looks offline with no activities, and `on_presence_update` is never called.
+So check before relying on it, and say what is missing:
+
+```python
+if not self.ctx.can_see_presence:
+    return {"error": "Turn on online status for this bot under Settings."}
+online = [m for m in guild.members if m.status is not discord.Status.offline]
+```
+
+It does not change while your plugin runs, because the bot restarts for it. Discord
+sends a presence update for every change of every member, so keep the listener short,
+and store no more of it than your plugin needs.
+
 ### `ctx.bot` · `ctx.log` · `ctx.manifest`
 
 The `commands.Bot` instance, a logger named `plugin.<id>` that writes to the
 dashboard's live log, and your own parsed manifest.
 
-## Images
+## Drawing images
 
 *Since plugin API 2.6.* Pillow is included, and so are the Noto fonts for most
 languages, Chinese, Japanese and Korean, and colour emoji. Do not list Pillow in
 `requirements`.
 
 A font only draws the characters it has, and Pillow shows a box for the rest.
-`images.draw_text` picks a font for each part of the text instead, so use it for
+`drawing.draw_text` picks a font for each part of the text instead, so use it for
 anything a member wrote:
 
 ```python
@@ -375,11 +421,11 @@ import asyncio
 import io
 
 from PIL import Image
-from dopplerbot.plugins.api import images
+from dopplerbot.plugins.api import drawing
 
 def welcome_card(name: str) -> io.BytesIO:
     card = Image.new("RGBA", (800, 240), "#2b2d31")
-    images.draw_text(card, (400, 120), name, 48, "white", bold=True, anchor="mm", max_width=720)
+    drawing.draw_text(card, (400, 120), name, 48, "white", bold=True, anchor="mm", max_width=720)
     file = io.BytesIO()
     card.save(file, "PNG")
     file.seek(0)
@@ -391,9 +437,9 @@ file = await asyncio.to_thread(welcome_card, member.display_name)
 
 | | |
 | --- | --- |
-| `images.draw_text(image, xy, text, size, fill="white", *, bold=False, anchor="la", max_width=None)` | Draws one line and returns its width. Text wider than `max_width` ends in "…". The anchor is Pillow's: `l`, `m` or `r`, then `a`, `m`, `s` or `d`. |
-| `images.text_width(text, size, *, bold=False)` | The width it would have. |
-| `images.font(size, bold=False)` | The main font, for Pillow's own functions. Latin, Greek and Cyrillic only. |
+| `drawing.draw_text(image, xy, text, size, fill="white", *, bold=False, anchor="la", max_width=None)` | Draws one line and returns its width. Text wider than `max_width` ends in "…". The anchor is Pillow's: `l`, `m` or `r`, then `a`, `m`, `s` or `d`. |
+| `drawing.text_width(text, size, *, bold=False)` | The width it would have. |
+| `drawing.font(size, bold=False)` | The main font, for Pillow's own functions. Latin, Greek and Cyrillic only. |
 
 The image has to be `RGB` or `RGBA` for emoji in colour. Line breaks become spaces.
 
@@ -523,6 +569,19 @@ response.
 const data = await doppler.call('POST', '/save', payload);
 ```
 
+Since API 2.6 the body can also be a `File` or `Blob`, which is sent as it is
+instead of as JSON. Your endpoint gets it with `await request.read()`, and its
+type in `request.content_type`. Add anything else it needs to the path, as in
+`/image?name=banner`.
+
+```js
+await doppler.call('POST', '/image', fileInput.files[0]);
+```
+
+A request can be up to 15 MB, which is enough for a 10 MB image inside JSON as
+base64. Before API 2.6 it was 1 MB. Check what you receive: the type is whatever
+the browser said.
+
 ### `doppler.bot()`
 
 The bot's own identity, for pages that preview what a message will look like.
@@ -611,6 +670,60 @@ its own `data-act` so the spinner returns to the right one.
 > is rendered by the dashboard for a logged-in operator. A plugin from an
 > untrusted source keeps its settings form and simply gets no page.
 
+## Public pages
+
+*Since plugin API 2.6.* A page for people who are not signed in, such as a
+leaderboard. Declare it in the manifest, with the same fields as `page`:
+
+```json
+"api_version": "2.6",
+"public_page": { "title": "Leaderboard", "entry": "public.html", "icon": "🏆", "ui": true }
+```
+
+Declaring it publishes nothing. An owner turns it on under your plugin on the
+Plugins page, for each server separately, and gets the link to share. It goes away
+while the plugin is off.
+
+The page reads its data from endpoints of its own:
+
+```python
+async def setup(self):
+    self.ctx.add_public_endpoint("/leaderboard", self.leaderboard)
+
+async def leaderboard(self, request):
+    guild = self.ctx.request_guild(request)
+    if guild is None:
+        return {"members": []}
+    return {"members": await self.top_members(guild.id)}
+```
+
+```js
+const { members } = await doppler.call('GET', '/leaderboard?page=1');
+```
+
+What you registered with `ctx.add_endpoint` is **not** reachable from it. If both
+pages need the same data, register the handler with both.
+
+- **Everyone can read what a public endpoint returns**, also without your page. Pick
+  each field on purpose, and leave out what members would not expect to be public.
+- **Only read.** Requests are always `GET`, without a body, and a handler must not
+  change anything. `ctx.request_user(request)` is always `None`, which does not mean
+  that login is not set up, so never decide on it what someone may do.
+- **Do not trust the query.** `request.query` comes from strangers. Check numbers and
+  limit how much one request can ask for.
+- **Answers are reused for 15 seconds** for everyone who asks for the same address.
+  A visitor who asks too often gets an error, which `doppler.call` rejects with.
+- An error in a handler goes to the log. The visitor only sees "Something went wrong."
+
+In the page, `doppler.bot()`, `doppler.server()` and, with `"ui": true`, `doppler.ui`
+work as they do in a dashboard page. `doppler.user()` is always `null`, and
+`doppler.isPublic` is `true`, so one file can serve as both pages. The page opens in a
+tab of its own, on an opaque origin: no cookies, no `localStorage`, and no form
+submits or `confirm()`. Use a button's click event instead of a form's submit.
+Names are free text, so put them in the page with `textContent`.
+
+> **Trusted sources only**, as for `ctx.add_endpoint`.
+
 ## Sidecar services
 
 A plugin that needs a service of its own declares it in the manifest. The
@@ -672,14 +785,41 @@ my_plugin/
         {
             "id": "my_plugin",
             "name": "My Plugin",
-            "version": "1.0.0",
+            "version": "1.1.0",
+            "api_version": "2.5",
             "description": "...",
             "icon": "🧩",
-            "services": []
+            "services": [],
+            "changes": {
+                "1.1.0": ["Added a button to close all tickets.", "Fixed the date in reminders."],
+                "1.0.1": "Fixed a crash when a channel was deleted."
+            }
         }
     ]
 }
 ```
+
+### Updates
+
+When `index.json` offers a newer `version` than the one installed from that source,
+owners see it on the plugin's card, with a button to update. Raise the version in
+`plugin.json` and `index.json` together: the notice compares the installed
+`plugin.json` with `index.json`, so if only one is raised it never shows, or never
+goes away.
+
+Versions made of numbers, such as `1.10.2`, are compared as numbers. For anything
+else, any difference counts as an update.
+
+- `changes` is optional, and says what is new: for each version a text, or a list of
+  texts. Everything after the installed version is shown, so keep the older entries.
+  It is plain text. A Doppler before API 2.6 ignores it.
+- `api_version` in `index.json` is optional too. With it, someone whose Doppler is too
+  old for the update is told so instead of being offered the button.
+
+An update is only put in place if its `plugin.json` is valid and fits the bot's plugin
+API. Otherwise the installed version stays. After an update or a reload, the plugin's
+[page](#pages) loads again by itself for whoever did it, and anyone else who has it
+open gets a Refresh button within a minute.
 
 ## What plugins may do
 

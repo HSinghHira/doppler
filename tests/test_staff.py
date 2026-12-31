@@ -225,10 +225,11 @@ class StaffTest(DashboardTest):
             if inspect.isfunction(value) and hasattr(value, "allows"):
                 opened.setdefault(value.allows, set()).add(name)
         self.assertEqual(opened, {
-            None: {"auth_login", "auth_callback", "auth_logout", "access_page", "request_access"},
+            None: {"auth_login", "auth_callback", "auth_logout", "access_page", "request_access",
+                   "public_page", "public_page_data"},
             "moderator": {"get_home", "get_dashboard", "plugin_api_docs", "list_bots", "bot_info", "guild_options",
                           "get_stats", "list_servers", "list_plugin_pages", "get_plugin_page", "call_plugin_endpoint"},
-            "manager": {"list_plugins", "toggle_plugin", "save_plugin_settings"},
+            "manager": {"list_plugins", "toggle_plugin", "save_plugin_settings", "setting_image"},
         })
 
     def test_owner_only_requests_are_refused(self):

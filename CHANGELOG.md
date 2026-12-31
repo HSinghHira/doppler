@@ -11,9 +11,19 @@ much less often than the bot around it.
 - Python packages for plugins. A plugin that needs some shows a **Review packages**
   button; an owner sees every package and version first, and nothing is installed
   before they approve. Needs `make update`, since both images change.
-- Plugin API 2.6: `images.draw_text()` writes in most languages and with emoji.
+- Plugin API 2.6: `drawing.draw_text()` writes in most languages and with emoji.
   Pillow and the Noto fonts are included, which adds about 150 MB to the bot's
   image. Plugins that target an older version keep working unchanged.
+- Update notices. When a plugin's source has a newer version, owners see a count next
+  to Plugins and, on the plugin's card, what changed and an Update button. Sources
+  describe their changes in `index.json`; see Publishing in the plugin reference.
+- Updating or reloading a plugin also refreshes its page, without reloading the
+  dashboard. Anyone else who has the page open is offered a Refresh button.
+- Public pages, such as a leaderboard, that anyone with the link can open without
+  logging in. They are read-only, limited in how often they can be loaded, and off
+  until an owner turns one on under the plugin on the Plugins page. Plugins offer one
+  with plugin API 2.6: `public_page` and `ctx.add_public_endpoint()`. All others keep
+  working unchanged. Update the bot and the dashboard together, as `make update` does.
 - An Activity page, linked from the home page and each bot's sidebar, says who changed
   what in the dashboard and when. It can be filtered by person and bot, and is for
   owners only. Tokens, keys and texts are never in it, only that they changed. Plugins
@@ -30,6 +40,17 @@ much less often than the bot around it.
 - A bot can be in several servers, each with its own plugin switches and settings.
   It is off by default, under Settings → Servers, and then nothing changes: the bot
   leaves every server but its main one. Plugins start turned off in a new server.
+- Plugin API 2.6: a plugin's settings can hold several channels, categories or
+  roles, a colour, and an uploaded image, and can be grouped in sections. Plugins
+  have to be updated to use them; all others keep working unchanged.
+- Images up to 10 MB can be uploaded to a plugin; before, the limit was 1 MB for
+  the whole request. `doppler.call` in a plugin page can send a file as it is.
+- A switch under Settings → Main Settings lets a bot and its plugins see members'
+  online status and activity. It is off by default and also needs the Presence Intent
+  in Discord's Developer Portal. That is checked first, so it cannot keep the bot
+  offline.
+- Plugin API 2.6: `ctx.can_see_presence` tells a plugin whether that switch is on. All
+  others keep working unchanged.
 - Plugin API 2.5: `ctx.request_user()` tells a plugin's endpoint who is signed in,
   and `doppler.user()` tells its page, so an action can show a name instead of
   "Dashboard". Plugins have to be updated to use it; all others keep working
@@ -57,6 +78,8 @@ much less often than the bot around it.
 
 ### Changed
 
+- A plugin whose `plugin.json` is invalid or needs a newer plugin API is no longer
+  installed. Before, it replaced a working version and then failed to load.
 - Someone who stops being an administrator of the main server loses access within a
   minute. Before, they kept it until they logged out.
 - Navigation moved from the top bar to a sidebar on the left. Plugin pages are in

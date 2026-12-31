@@ -182,10 +182,13 @@ document.addEventListener('DOMContentLoaded', () => {
     initNav();
     openTabFromAddress();
     if (IS_OWNER) loadSystemSettings();
+    if (IS_OWNER) loadPresence();
     initStats();
     connectLogsWebSocket();
     serversReady = loadServers();
     serversReady.then(loadPluginPages);
+    watchPluginPages();
+    checkForUpdates();
 });
 
 async function saveSystemSettings(event) {
@@ -243,6 +246,7 @@ function switchSettingsCategory(catName) {
     if (catName === 'Profile') loadProfile();
     if (catName === 'Backup') loadBackupStatus();
     if (catName === 'Servers') loadServers();
+    if (catName === 'Main') loadPresence();
 }
 
 // ---------------------------------------------------------------------
@@ -426,7 +430,7 @@ function switchTab(tabName) {
             return;
         }
         link.setAttribute('aria-current', 'page');
-        $('topbarTitle').textContent = link.lastElementChild.textContent;
+        $('topbarTitle').textContent = link.querySelector('.nav-icon').nextElementSibling.textContent;
         const group = link.closest('.nav-group');
         if (group) setGroupOpen(group, true);
     });
@@ -505,6 +509,26 @@ function renderPluginField(pluginId, field, value) {
             input = guildPicker(inputId, field, value);
             break;
 
+        case 'channels':
+        case 'categories':
+        case 'roles':
+            input = guildListPicker(inputId, field, value);
+            break;
+
+        case 'color':
+            input = `<div class="flex gap-2">
+                <input type="color" value="${escapeHtml(value || '#000000')}" aria-label="Pick: ${escapeHtml(field.label)}"
+                    oninput="$('${inputId}').value = this.value" class="color-swatch">
+                <input type="text" id="${inputId}" data-key="${escapeHtml(field.key)}" data-type="color" value="${escapeHtml(value)}"
+                    maxlength="7" placeholder="${escapeHtml(field.default || '#5865f2')}" spellcheck="false" oninput="syncColor(this)"
+                    class="${base.replace('w-full', 'w-32')} font-mono">
+            </div>`;
+            break;
+
+        case 'image':
+            input = imagePicker(pluginId, inputId, field, value);
+            break;
+
         case 'int':
         case 'float':
             input = `<input type="number" id="${inputId}" data-key="${escapeHtml(field.key)}" data-type="${field.type}"
@@ -522,6 +546,76 @@ function renderPluginField(pluginId, field, value) {
     return `<div>${label}${input}${hint}</div>`;
 }
 
+
+// Settings that name a section are shown together, where the first of them is.
+function renderPluginFields(plugin, values) {
+    const groups = new Map();
+    (plugin.settings_schema || []).forEach((field, index) => {
+        const key = field.section ? `section ${field.section}` : index;
+        if (!groups.has(key)) groups.set(key, { title: field.section, html: '' });
+        groups.get(key).html += renderPluginField(plugin.id, field, values[field.key]);
+    });
+    return [...groups.values()].map(({ title, html }) => !title ? html : `
+        <fieldset class="settings-section">
+            <legend>${escapeHtml(title)}</legend>
+            <div class="space-y-4">${html}</div>
+        </fieldset>`).join('');
+}
+
+function syncColor(input) {
+    const match = /^#?([0-9a-f]{6})$/i.exec(input.value.trim());
+    if (match) input.previousElementSibling.value = `#${match[1]}`;
+}
+
+const SETTING_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+// A chosen picture waits on its field as `picked` until the form is saved.
+function imagePicker(pluginId, inputId, field, value) {
+    const button = 'rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] px-3 py-1.5 text-xs font-semibold text-gray-300 transition';
+    const src = value
+        ? `${BOT_BASE}/api/plugins/image/${pluginId}/${field.key}?v=${encodeURIComponent(value)}${guildQuery(selectedGuild).replace('?', '&')}`
+        : '';
+    return `<div class="image-setting" data-key="${escapeHtml(field.key)}" data-type="image">
+        <img src="${escapeHtml(src)}" alt="Current picture" ${src ? '' : 'hidden'}>
+        <div class="flex flex-wrap gap-2">
+            <input type="file" id="${inputId}" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" onchange="pickSettingImage(this)">
+            <button type="button" onclick="$('${inputId}').click()" class="${button}"
+                aria-label="Choose an image for ${escapeHtml(field.label)}">Choose image</button>
+            <button type="button" onclick="showSettingImage(this.closest('.image-setting'), '')" class="${button}" data-remove ${src ? '' : 'hidden'}
+                aria-label="Remove the image of ${escapeHtml(field.label)}">Remove</button>
+        </div>
+        <p class="text-[11px] text-gray-400" role="status">PNG, JPEG, GIF or WebP, up to 10 MB.</p>
+    </div>`;
+}
+
+function showSettingImage(box, picked) {
+    box.picked = picked;
+    const img = box.querySelector('img');
+    img.hidden = !picked;
+    if (picked) img.src = picked;
+    else img.removeAttribute('src');
+    box.querySelector('[data-remove]').hidden = !picked;
+    box.querySelector('[role="status"]').textContent = picked ? 'Save the settings to use this image.' : 'Save the settings to remove the image.';
+}
+
+function pickSettingImage(input) {
+    const file = input.files[0];
+    // Cleared, so that choosing the same file again is noticed.
+    input.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {
+        DopplerUI.toast('Use a PNG, JPEG, GIF or WebP image.', 'error');
+        return;
+    }
+    if (file.size > SETTING_IMAGE_MAX_BYTES) {
+        DopplerUI.toast('This image is larger than 10 MB. Choose a smaller one.', 'error');
+        return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => showSettingImage(input.closest('.image-setting'), reader.result);
+    reader.onerror = () => DopplerUI.toast('This file could not be read.', 'error');
+    reader.readAsDataURL(file);
+}
 
 // The selected server's channels, categories and roles. Fetched once for each: the
 // settings forms are rendered synchronously from strings, so this has to be in
@@ -546,6 +640,86 @@ async function ensureGuildOptions() {
     return guildOptions;
 }
 
+// What a server has of one kind, as [heading, [[id, name], ...]] groups.
+function guildChoices(type) {
+    if (type.startsWith('role')) return [['', guildOptions.roles.map(r => [r.id, `@${r.name}`])]];
+    if (type.startsWith('categor')) return [['', guildOptions.categories.map(c => [c.id, c.name])]];
+
+    // Channels read far better grouped the way Discord shows them.
+    const named = list => list.map(ch => [ch.id, `${ch.kind === 'voice' ? '🔊' : '#'} ${ch.name}`]);
+    const groups = guildOptions.categories.map(cat => [cat.name, named(guildOptions.channels.filter(ch => ch.category === cat.id))]);
+    const loose = guildOptions.channels.filter(ch => !ch.category);
+    if (loose.length) groups.unshift(['No category', named(loose)]);
+    return groups.filter(([, list]) => list.length);
+}
+
+function guildOptionTags(groups, selected = '') {
+    return groups.map(([heading, list]) => {
+        const options = list
+            .map(([id, name]) => `<option value="${id}" ${id === selected ? 'selected' : ''}>${escapeHtml(name)}</option>`)
+            .join('');
+        return heading ? `<optgroup label="${escapeHtml(heading)}">${options}</optgroup>` : options;
+    }).join('');
+}
+
+// Several channels, categories or roles: what is chosen, and a list to add from.
+function guildListPicker(inputId, field, value) {
+    const base = 'w-full bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-sm focus:outline-none focus:border-indigo-500 transition';
+    const ids = Array.isArray(value) ? value : [];
+    const attrs = `data-key="${escapeHtml(field.key)}" data-type="${field.type}"`;
+
+    if (!guildOptions || guildOptions.unavailable) {
+        const why = guildOptions && guildOptions.unavailable ? `List unavailable (${guildOptions.unavailable}). ` : '';
+        return `<input type="text" id="${inputId}" ${attrs} value="${escapeHtml(ids.join(', '))}" class="${base} font-mono">
+                <p class="text-[11px] text-amber-400 mt-1">${escapeHtml(why)}Enter the ids, separated by commas.</p>`;
+    }
+    return `<div>
+        <input type="hidden" ${attrs} value="${escapeHtml(ids.join(','))}">
+        <ul class="chips">${guildChips(field.type, ids)}</ul>
+        <select id="${inputId}" onchange="addGuildChoice(this)" class="${base}">${guildAddOptions(field.type, ids)}</select>
+    </div>`;
+}
+
+function guildChips(type, ids) {
+    const names = new Map(guildChoices(type).flatMap(([, list]) => list));
+    return ids.map(id => {
+        const name = names.get(id) || `${id} (no longer in the server)`;
+        return `<li>${escapeHtml(name)}<button type="button" data-id="${escapeHtml(id)}" onclick="removeGuildChoice(this)"
+            aria-label="Remove ${escapeHtml(name)}">×</button></li>`;
+    }).join('');
+}
+
+function guildAddOptions(type, ids) {
+    const left = guildChoices(type)
+        .map(([heading, list]) => [heading, list.filter(([id]) => !ids.includes(id))])
+        .filter(([, list]) => list.length);
+    const what = { channels: 'channel', categories: 'category', roles: 'role' }[type];
+    return `<option value="">${left.length ? `Add a ${what}...` : `No other ${type} to add`}</option>${guildOptionTags(left)}`;
+}
+
+function splitIds(text) {
+    return text.split(/[\s,]+/).filter(Boolean);
+}
+
+function setGuildChoices(select, change) {
+    const field = select.parentElement.querySelector('[data-key]');
+    const ids = change(splitIds(field.value));
+    field.value = ids.join(',');
+    select.previousElementSibling.innerHTML = guildChips(field.dataset.type, ids);
+    select.innerHTML = guildAddOptions(field.dataset.type, ids);
+}
+
+function addGuildChoice(select) {
+    const added = select.value;
+    if (added) setGuildChoices(select, ids => [...ids, added]);
+}
+
+function removeGuildChoice(button) {
+    const select = button.closest('ul').nextElementSibling;
+    setGuildChoices(select, ids => ids.filter(id => id !== button.dataset.id));
+    select.focus({ preventScroll: true });
+}
+
 // An id typed by hand is a chance to get it wrong and no way to notice. These
 // fields become a list of what the guild actually has.
 function guildPicker(inputId, field, value) {
@@ -563,35 +737,13 @@ function guildPicker(inputId, field, value) {
                 ${why ? `<p class="text-[11px] text-amber-400 mt-1">Channel list unavailable (${escapeHtml(why)}) — enter the id.</p>` : ''}`;
     }
 
-    const chosen = [];
-    let body = '';
-
-    if (field.type === 'role') {
-        body = guildOptions.roles
-            .map(r => `<option value="${r.id}" ${r.id === current ? (chosen.push(1), 'selected') : ''}>@${escapeHtml(r.name)}</option>`)
-            .join('');
-    } else if (field.type === 'category') {
-        body = guildOptions.categories
-            .map(c => `<option value="${c.id}" ${c.id === current ? (chosen.push(1), 'selected') : ''}>${escapeHtml(c.name)}</option>`)
-            .join('');
-    } else {
-        // Channels read far better grouped the way Discord shows them.
-        const groups = guildOptions.categories.map(cat => [cat.name, guildOptions.channels.filter(ch => ch.category === cat.id)]);
-        const loose = guildOptions.channels.filter(ch => !ch.category);
-        if (loose.length) groups.unshift(['No category', loose]);
-
-        body = groups
-            .filter(([, list]) => list.length)
-            .map(([name, list]) => `<optgroup label="${escapeHtml(name)}">` + list
-                .map(ch => `<option value="${ch.id}" ${ch.id === current ? (chosen.push(1), 'selected') : ''}>` +
-                           `${ch.kind === 'voice' ? '🔊 ' : '# '}${escapeHtml(ch.name)}</option>`)
-                .join('') + '</optgroup>')
-            .join('');
-    }
+    const groups = guildChoices(field.type);
+    const known = groups.some(([, list]) => list.some(([id]) => id === current));
+    const body = guildOptionTags(groups, current);
 
     // A channel that has since been deleted must stay visible and selected,
     // rather than the form quietly reassigning the setting to whatever is first.
-    const stale = current && current !== '0' && !chosen.length
+    const stale = current && current !== '0' && !known
         ? `<option value="${escapeHtml(current)}" selected>${escapeHtml(current)} — no longer in the server</option>`
         : '';
 
@@ -658,9 +810,7 @@ function renderPluginCard(plugin) {
 
     // Settings are only readable while the plugin is running, since the schema
     // lives in the plugin's own code.
-    const fields = (plugin.settings_schema || [])
-        .map(f => renderPluginField(plugin.id, f, values[f.key]))
-        .join('');
+    const fields = renderPluginFields(plugin, values);
 
     const expandable = plugin.running && fields;
     const isOpen = expandable && expandedPlugins.has(plugin.id);
@@ -692,6 +842,21 @@ function renderPluginCard(plugin) {
                </button>
            </div>`
         : '';
+
+    const page = plugin.public_page;
+    const publicPage = !page ? '' : `
+        <div class="flex items-center justify-between gap-4 px-4 sm:px-5 py-3 border-t border-[#3f4147]">
+            <div class="min-w-0 text-xs text-gray-400">
+                <p class="font-semibold text-gray-200">🌐 Public page: ${escapeHtml(page.title)}</p>
+                ${page.on
+                    ? `<p class="mt-1 break-all"><a href="${escapeHtml(page.path)}" target="_blank" rel="noopener"
+                           class="text-indigo-400 hover:underline">${escapeHtml(location.origin + page.path)}</a></p>`
+                    : `<p class="mt-1">Off. ${IS_OWNER ? 'When on, anyone' : 'Only an owner can turn it on. Then anyone'} with the link can see it without logging in.</p>`}
+            </div>
+            ${IS_OWNER ? `<input type="checkbox" ${page.on ? 'checked' : ''} class="switch shrink-0"
+                data-run="public:${plugin.id}" data-act="public" aria-label="Public page of ${escapeHtml(plugin.name)}"
+                onchange="togglePublicPage('${plugin.id}', this)">` : ''}
+        </div>`;
 
     const note = !elsewhere ? ''
         : !plugin.per_server ? 'Only works in the main server.'
@@ -738,7 +903,9 @@ function renderPluginCard(plugin) {
         </div>
         ${packages}
         ${error}
+        <div data-update-slot="${plugin.id}"></div>
         ${body}
+        ${publicPage}
     </div>`;
 }
 
@@ -760,7 +927,8 @@ async function loadPlugins() {
         list.innerHTML = plugins.length
             ? plugins.map(renderPluginCard).join('')
             : '<p class="text-xs text-gray-400">No plugins installed yet.</p>';
-        DopplerUI.restore();
+        showUpdates();
+        checkForUpdates();
     } catch (e) {
         if (guild !== selectedGuild) return;
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
@@ -777,12 +945,17 @@ function rescanPlugins(button) {
 // Sends one change about a plugin, then redraws whatever it may have altered,
 // also when it failed: the list then says what state the plugin is in.
 async function changePlugin(action, body) {
+    let changed = false;
     try {
-        return await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
+        const result = await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
+        changed = true;
+        return result;
     } finally {
         // The catalogue and the installed list both show it; redraw the open one.
         const browsing = IS_OWNER && !$('pluginBrowse').classList.contains('hidden');
         await Promise.all([browsing ? loadCatalog() : loadPlugins(), loadPluginPages()]);
+        // New code can mean a new page, so an open one starts over.
+        if (changed && (action === 'install' || action === 'reload')) refreshPluginPage(body.plugin);
     }
 }
 
@@ -792,6 +965,12 @@ function togglePlugin(pluginId, control) {
         { done: `${pluginId} ${enabled ? 'enabled' : 'disabled'}${selectedGuild ? ` in ${selectedServerName()}` : ''}.` });
 }
 
+function togglePublicPage(pluginId, control) {
+    const enabled = control.checked;
+    DopplerUI.run(control, () => changePlugin('public', { plugin: pluginId, enabled, guild: selectedGuild }),
+        { done: enabled ? 'The page is public. Share its link with anyone.' : 'The page is no longer public.' });
+}
+
 function reloadPlugin(pluginId, button) {
     DopplerUI.run(button, () => changePlugin('reload', { plugin: pluginId }),
         { busy: 'Reloading...', done: `${pluginId} reloaded.` });
@@ -799,12 +978,130 @@ function reloadPlugin(pluginId, button) {
 
 function savePluginSettings(pluginId, button) {
     const values = {};
+    const images = [];
     document.querySelectorAll(`#plugin-body-${pluginId} [data-key]`).forEach(el => {
-        values[el.dataset.key] = el.dataset.type === 'bool' ? el.checked : el.value;
+        const { key, type } = el.dataset;
+        if (type === 'image') {
+            if (el.picked !== undefined) images.push(el);
+        } else if (['channels', 'categories', 'roles'].includes(type)) {
+            values[key] = splitIds(el.value);
+        } else {
+            values[key] = type === 'bool' ? el.checked : el.value;
+        }
+    });
+    const guild = selectedGuild;
+    const save = changed => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values: changed, guild });
+
+    DopplerUI.run(button, async () => {
+        await save(values);
+        // Each on its own: together they could be too large for one request.
+        for (const box of images) {
+            const picked = box.picked;
+            await save({ [box.dataset.key]: picked });
+            if (box.picked !== picked) continue;
+            delete box.picked;
+            box.querySelector('[role="status"]').textContent = picked ? 'Image saved.' : 'Image removed.';
+        }
+    },
+        { busy: 'Saving...', done: `Settings saved${selectedGuild ? ` for ${selectedServerName()}` : ''}.` });
+}
+
+// ---------------------------------------------------------------------
+// PLUGIN UPDATES
+//
+// The broker compares what each source offers with what was installed from it.
+// An update replaces the files every bot uses, so only owners hear about it.
+
+const UPDATE_CHECK_EVERY = 60 * 60 * 1000;
+const UPDATE_CHECK_RETRY = 60 * 1000;
+
+// plugin id -> { source, version, changes, needs_api }
+let pluginUpdates = new Map();
+let updateCheckTimer;
+
+async function checkForUpdates() {
+    if (!IS_OWNER) return;
+    clearTimeout(updateCheckTimer);
+    let next = UPDATE_CHECK_EVERY;
+    try {
+        noteUpdates(await api('GET', BOT_BASE + '/api/plugins/catalog?cached=1'));
+    } catch (e) {
+        // Usually a bot that is still starting. Browse shows what is wrong with a source.
+        next = UPDATE_CHECK_RETRY;
+    }
+    clearTimeout(updateCheckTimer);
+    updateCheckTimer = setTimeout(checkForUpdates, next);
+}
+
+function noteUpdates(catalog) {
+    pluginUpdates = new Map((catalog.plugins || [])
+        .filter(entry => entry.update)
+        .map(entry => [entry.id, { ...entry.update, source: entry.source }]));
+    showUpdates();
+}
+
+function showUpdates() {
+    document.querySelectorAll('[data-update-slot]').forEach(slot => {
+        const update = pluginUpdates.get(slot.dataset.updateSlot);
+        slot.innerHTML = update ? updateNotice(slot.dataset.updateSlot, update) : '';
     });
 
-    DopplerUI.run(button, () => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values, guild: selectedGuild }),
-        { busy: 'Saving...', done: `Settings saved${selectedGuild ? ` for ${selectedServerName()}` : ''}.` });
+    const link = document.querySelector('#sidebar a[data-tab="plugins"]');
+    let badge = link.querySelector('.nav-badge');
+    if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'nav-badge';
+        link.append(badge);
+    }
+    const count = pluginUpdates.size;
+    badge.hidden = !count;
+    badge.innerHTML = count ? `${count}<span class="sr-only"> ${count === 1 ? 'update' : 'updates'} available</span>` : '';
+    DopplerUI.restore();
+}
+
+function updateNotice(pluginId, update) {
+    const changes = update.changes.map(entry => `
+        <div>
+            <p class="text-[11px] font-bold text-gray-300">Version ${escapeHtml(entry.version)}</p>
+            <ul class="list-disc pl-4 text-xs text-gray-300 space-y-0.5">
+                ${entry.changes.map(text => `<li class="break-words">${escapeHtml(text)}</li>`).join('')}
+            </ul>
+        </div>`).join('');
+
+    const action = update.needs_api
+        ? `<p class="text-xs text-amber-300">It needs plugin API ${escapeHtml(update.needs_api)}, which this Doppler does not have yet. Update Doppler first.</p>`
+        : `<button type="button" onclick="updatePlugin('${pluginId}', this)" data-run="plugin:${pluginId}" data-act="update"
+               title="Restarts this plugin for every bot that uses it"
+               class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
+               ⬆ Update
+           </button>`;
+
+    return `
+    <div class="mx-4 sm:mx-5 mb-4 sm:mb-5 p-3 rounded-lg border bg-indigo-500/10 border-indigo-500/30 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div class="min-w-0 space-y-2">
+            <p class="text-sm font-bold text-indigo-200">Version ${escapeHtml(update.version)} is available</p>
+            ${changes || '<p class="text-xs text-gray-400">Its source does not say what changed.</p>'}
+        </div>
+        ${action}
+    </div>`;
+}
+
+function updatePlugin(pluginId, button) {
+    const { source } = pluginUpdates.get(pluginId);
+    DopplerUI.run(button, async () => {
+        const data = await changePlugin('install', { source, plugin: pluginId });
+        // The new version may use Python packages an owner has not approved yet.
+        if (needsPackages(data)) {
+            reviewPackages(pluginId);
+            return data;
+        }
+        if (data.error) throw new Error(`${pluginId} was updated but failed to load:\n${data.error}`);
+        return data;
+    }, {
+        busy: 'Updating...',
+        done: data => `${pluginId} updated to version ${data.version}.`
+            + (needsPackages(data) ? ' It needs Python packages you have to approve before it starts.' : ''),
+    });
 }
 
 // ---------------------------------------------------------------------
@@ -838,11 +1135,15 @@ function renderCatalogEntry(entry) {
         ? `<span class="text-[10px] text-amber-400" title="This plugin runs a container of its own">📦 runs ${escapeHtml((entry.services || []).join(', '))}</span>`
         : '';
 
-    const action = entry.installed
-        ? `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
+    // With an update, the notice below has the button for it.
+    const reinstall = entry.update ? ''
+        : `<button type="button" onclick="installPlugin('${entry.source}', '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${entry.source}"
                class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
                ⬆ Reinstall
-           </button>
+           </button>`;
+
+    const action = entry.installed
+        ? `${reinstall}
            <button type="button" onclick="uninstallPlugin('${entry.id}', this)" data-run="plugin:${entry.id}" data-act="uninstall"
                class="bg-red-600/80 hover:bg-red-600 text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                🗑 Uninstall
@@ -857,7 +1158,8 @@ function renderCatalogEntry(entry) {
         : '';
 
     return `
-    <div class="bg-[#2b2d31] p-4 sm:p-5 rounded-lg border border-[#3f4147] shadow-lg flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+    <div class="bg-[#2b2d31] rounded-lg border border-[#3f4147] shadow-lg">
+    <div class="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div class="flex items-start gap-3">
             <span class="text-2xl leading-none">${escapeHtml(entry.icon || '🧩')}</span>
             <div class="min-w-0">
@@ -875,6 +1177,8 @@ function renderCatalogEntry(entry) {
             </div>
         </div>
         <div class="flex items-center justify-end gap-2 shrink-0">${action}</div>
+    </div>
+    ${entry.update ? `<div data-update-slot="${entry.id}"></div>` : ''}
     </div>`;
 }
 
@@ -894,7 +1198,7 @@ async function loadCatalog() {
 
         const entries = (data.plugins || []).map(renderCatalogEntry).join('');
         list.innerHTML = errors + (entries || '<p class="text-xs text-gray-400">No plugins offered by the configured sources.</p>');
-        DopplerUI.restore();
+        noteUpdates(data);
     } catch (e) {
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
     }
@@ -1363,7 +1667,8 @@ const PLUGIN_PAGE_SHIM = `<script>
     }
 
     window.doppler = {
-        // Call one of this plugin's own declared endpoints.
+        // Call one of this plugin's own declared endpoints. A File or Blob as
+        // the body is sent as it is, anything else as JSON.
         call: function (method, path, body) {
             return request({ __doppler: 'call', method: method, path: path, body: body });
         },
@@ -1440,10 +1745,11 @@ window.addEventListener('message', async event => {
         const res = await fetch(`${BOT_BASE}/api/plugin/${owner.id}${path}`, {
             method: (msg.method || 'GET').toUpperCase(),
             headers: {
-                ...(msg.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+                ...(msg.body === undefined ? {}
+                    : { 'Content-Type': msg.body instanceof Blob ? msg.body.type || 'application/octet-stream' : 'application/json' }),
                 ...(owner.guild ? { 'X-Doppler-Guild': owner.guild } : {}),
             },
-            body: msg.body === undefined ? undefined : JSON.stringify(msg.body),
+            body: msg.body === undefined || msg.body instanceof Blob ? msg.body : JSON.stringify(msg.body),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) reply(null, data.detail || data.message || `HTTP ${res.status}`);
@@ -1544,16 +1850,14 @@ async function loadPluginPages() {
     pages.forEach(page => {
         const existing = $(`tab-plugin-${page.plugin}`);
         if (existing) {
-            setPageAvailable(existing, page);
+            updatePane(existing, page);
             return;
         }
         const pane = document.createElement('div');
         pane.id = `tab-plugin-${page.plugin}`;
         pane.className = 'tab-content hidden';
         pane.dataset.plugin = page.plugin;
-        pane.dataset.title = page.title;
-        if (page.ui) pane.dataset.ui = '1';
-        setPageAvailable(pane, page);
+        updatePane(pane, page);
         $('content').appendChild(pane);
     });
 
@@ -1571,6 +1875,53 @@ async function loadPluginPages() {
     } else if (location.hash.startsWith('#plugin-')) {
         openTabFromAddress();
     }
+}
+
+function updatePane(pane, page) {
+    pane.dataset.title = page.title;
+    pane.dataset.ui = page.ui ? '1' : '';
+    setPageAvailable(pane, page);
+    if (pane.dataset.revision && page.revision && pane.dataset.revision !== page.revision) offerRefresh(pane);
+}
+
+// Someone else, or another bot's dashboard, may update a plugin while its page
+// is open here. The page is not swapped by itself: it may hold unsaved work.
+function offerRefresh(pane) {
+    if (pane.querySelector('.page-notice') || !pane.querySelector('iframe')) return;
+    const notice = document.createElement('div');
+    notice.className = 'page-notice';
+    notice.setAttribute('role', 'status');
+    notice.innerHTML = `<p>${escapeHtml(pane.dataset.title)} was updated. Refreshing discards anything unsaved on this page.</p>
+        <button type="button" class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-1.5 rounded transition text-xs">Refresh</button>`;
+    notice.querySelector('button').addEventListener('click', () => refreshPluginPage(pane.dataset.plugin));
+    // Before the frame: moving the frame itself would load it again.
+    pane.prepend(notice);
+}
+
+function refreshPluginPage(pluginId) {
+    const pane = $(`tab-plugin-${pluginId}`);
+    if (!pane) return;
+    resetPluginPage(pane);
+    if (!pane.classList.contains('hidden')) openPluginPage(`plugin-${pluginId}`);
+}
+
+function watchPluginPages() {
+    const look = async () => {
+        if (document.hidden || !pluginFrames.size) return;
+        const guild = selectedGuild;
+        try {
+            const pages = (await api('GET', BOT_BASE + '/api/plugin-pages' + guildQuery(guild))).pages || [];
+            if (guild !== selectedGuild) return;
+            pages.forEach(page => {
+                const pane = $(`tab-plugin-${page.plugin}`);
+                if (pane) updatePane(pane, page);
+            });
+        } catch (e) {
+            // Asked again in a minute.
+        }
+    };
+    setInterval(look, 60 * 1000);
+    document.addEventListener('visibilitychange', look);
 }
 
 // The shared styles and doppler.ui, for the pages that ask for them. Put into
@@ -1610,6 +1961,7 @@ function setPageAvailable(pane, page) {
 function resetPluginPage(pane) {
     pluginFrames.delete(pane.querySelector('iframe'));
     delete pane.dataset.loaded;
+    delete pane.dataset.revision;
     pane.replaceChildren();
 }
 
@@ -1618,6 +1970,8 @@ function resetPluginPage(pane) {
 function resetPluginPages() {
     document.querySelectorAll('.tab-content[data-plugin]').forEach(resetPluginPage);
 }
+
+let pageLoads = 0;
 
 // Loaded on first open rather than up front: a page nobody visits should not
 // cost a request, and its scripts should not be running in the background.
@@ -1631,7 +1985,9 @@ async function openPluginPage(tabName) {
         return;
     }
     const guild = selectedGuild;
-    pane.dataset.loaded = '1';
+    // Different for each load, so one that was reset meanwhile can tell.
+    const load = String(++pageLoads);
+    pane.dataset.loaded = load;
     paneMessage(pane, '<p role="status"><span class="dui-busy"></span>Loading the page...</p>');
 
     const pluginId = pane.dataset.plugin;
@@ -1641,8 +1997,9 @@ async function openPluginPage(tabName) {
             pane.dataset.ui ? loadSharedUi() : '',
         ]);
 
-        // Another server was selected meanwhile, and the page loads for that one.
-        if (guild !== selectedGuild) return;
+        // Another server was selected or the plugin updated meanwhile, and the
+        // page loads again for that.
+        if (guild !== selectedGuild || pane.dataset.loaded !== load) return;
 
         const frame = document.createElement('iframe');
         frame.className = 'page-frame';
@@ -1654,9 +2011,10 @@ async function openPluginPage(tabName) {
         frame.srcdoc = PLUGIN_PAGE_SHIM + shared + data.html;
 
         pluginFrames.set(frame, { id: pluginId, guild });
+        pane.dataset.revision = data.revision || '';
         pane.replaceChildren(frame);
     } catch (e) {
-        if (guild !== selectedGuild) return;
+        if (guild !== selectedGuild || pane.dataset.loaded !== load) return;
         delete pane.dataset.loaded;
         paneMessage(pane, `<p class="text-red-400">${escapeHtml(e.message)}</p>
             <button type="button" onclick="openPluginPage('${tabName}')"
