@@ -24,6 +24,11 @@ much less often than the bot around it.
 - A bot can be in several servers, each with its own plugin switches and settings.
   It is off by default, under Settings → Servers, and then nothing changes: the bot
   leaves every server but its main one. Plugins start turned off in a new server.
+- Plugin API 2.6: a plugin's settings can hold several channels, categories or
+  roles, a colour, and an uploaded image, and can be grouped in sections. Plugins
+  have to be updated to use them; all others keep working unchanged.
+- Images up to 10 MB can be uploaded to a plugin; before, the limit was 1 MB for
+  the whole request. `doppler.call` in a plugin page can send a file as it is.
 - Plugin API 2.5: `ctx.request_user()` tells a plugin's endpoint who is signed in,
   and `doppler.user()` tells its page, so an action can show a name instead of
   "Dashboard". Plugins have to be updated to use it; all others keep working

@@ -5,6 +5,7 @@ import json
 import os
 import logging
 import math
+import mimetypes
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from discord.ext import commands
@@ -17,7 +18,8 @@ from dopplerbot.database import init_db, get_settings, close_db
 from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import trust as plugin_trust
-from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE
+from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE, SettingType
+from dopplerbot.plugins.images import MAX_BODY_BYTES
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, plugin_id_of
 
 load_dotenv()
@@ -324,6 +326,23 @@ async def handle_reload_plugin(request):
     return web.json_response({"status": "ok"})
 
 
+async def handle_setting_image(request):
+    """The picture in one image setting, for the preview in its form."""
+    plugin_id, key = request.query.get("plugin"), request.query.get("key", "")
+    entry = bot.plugins.loaded.get(plugin_id)
+    guild_id = requested_guild(request.query.get("guild"))
+    path = None
+    if entry is not None:
+        settings = entry.context.settings
+        if any(s.key == key and s.type is SettingType.IMAGE and not s.hidden for s in settings.schema):
+            if guild_id is not None and entry.manifest.per_server:
+                settings = settings.for_guild(guild_id)
+            path = await settings.get(key)
+    if path is None:
+        return web.json_response({"status": "error", "message": "No such image"}, status=404)
+    return web.Response(body=path.read_bytes(), content_type=mimetypes.guess_type(path.name)[0] or "image/webp")
+
+
 async def handle_plugin_settings(request):
     """Save a running plugin's settings, validated against its declared schema."""
     data = await request.json()
@@ -341,6 +360,10 @@ async def handle_plugin_settings(request):
         settings = entry.context.settings
         if guild_id is not None:
             settings = settings.for_guild(guild_id)
+        # All of them first, so that one bad value does not leave half saved.
+        for field in entry.context.settings.schema:
+            if field.key in values and field.type is not SettingType.IMAGE:
+                field.to_stored(values[field.key])
         for key, value in values.items():
             await settings.set(key, value)
     except Exception as e:
@@ -542,7 +565,8 @@ async def handle_list_plugin_endpoints(request):
 
 # START INTERNAL API
 async def start_internal_api():
-    app = web.Application()
+    # A picture travels as text inside JSON, which makes it a third larger.
+    app = web.Application(client_max_size=MAX_BODY_BYTES + 1)
     app.router.add_get("/internal/stats", handle_stats)
     app.router.add_get("/internal/servers", handle_servers)
     app.router.add_post("/internal/servers/several", handle_allow_several)
@@ -553,6 +577,7 @@ async def start_internal_api():
     app.router.add_post("/internal/plugins/toggle", handle_toggle_plugin)
     app.router.add_post("/internal/plugins/reload", handle_reload_plugin)
     app.router.add_post("/internal/plugins/settings", handle_plugin_settings)
+    app.router.add_get("/internal/plugins/image", handle_setting_image)
     app.router.add_get("/internal/sources", handle_sources)
     app.router.add_post("/internal/sources/add", handle_add_source)
     app.router.add_post("/internal/sources/trust", handle_trust_source)

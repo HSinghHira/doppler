@@ -1,6 +1,6 @@
 # Doppler
 
-**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.5](documentation.md)
+**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.6](documentation.md)
 
 Doppler is a self-hosted, open-source Discord bot with a web dashboard for configuration — no code editing or redeploys needed for day-to-day settings changes.
 
