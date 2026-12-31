@@ -1,6 +1,6 @@
 # Doppler
 
-**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.1](documentation.md)
+**Version 0.5.0** · [Changelog](CHANGELOG.md) · [Plugin API 2.3](documentation.md)
 
 Doppler is a self-hosted, open-source Discord bot with a web dashboard for configuration — no code editing or redeploys needed for day-to-day settings changes.
 
@@ -64,7 +64,7 @@ source out of the box.
 | 🛠️ **Embed Sender** | Build Components V2 messages visually — independent cards with text, images, thumbnails and link buttons — then send them with `/embed <name>`. The builder is the plugin's own page, rendered in a sandboxed frame. |
 | 🛡️ **Server Protect** | Raid and alt mitigation. Checks each new member's account age on join, and reacts to join bursts with an admin-gated alert or an automatic lockdown. |
 
-A plugin from a trusted source can also add its own tab to the dashboard, which
+A plugin from a trusted source can also add its own page to the dashboard's sidebar, which
 is how the music and embed pages get there.
 
 ## Plugins

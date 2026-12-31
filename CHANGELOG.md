@@ -18,9 +18,19 @@ much less often than the bot around it.
   `bot.plugins.manifests` also finds what was installed for a different one.
   Plugins targeting 2.0 and 2.1 keep loading unchanged. 2.2 is skipped, because
   upstream uses it for an API this bot does not have.
+- Plugin API 2.3: a plugin page can ask for the dashboard's own buttons, tables,
+  forms and click feedback with `"ui": true`. Existing pages are unchanged.
+- The dashboard works on phones: the menu slides out, plugin pages use the full
+  screen, and forms, lists and dialogs fit and are easy to tap.
 
 ### Changed
 
+- Navigation moved from the top bar to a sidebar on the left. Plugin pages are in
+  collapsible groups named after their author, such as "Hira's Plugins". Each tab
+  has its own address, so a reload stays on it and the back button works.
+- Buttons show that they are working, ignore a second click, and report success
+  or the error in a message on the page instead of a browser pop-up.
+- Secret fields are revealed by a Show button rather than by hovering.
 - The bot container runs a supervisor that keeps one process per bot, and starts
   the first one as soon as setup has saved a token.
 - `YOUTUBE_OAUTH_REFRESH_TOKEN` from `.env` only reaches the main bot. It was
