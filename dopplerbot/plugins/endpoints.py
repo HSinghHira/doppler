@@ -16,6 +16,8 @@ import logging
 import re
 from typing import Awaitable, Callable
 
+from dopplerbot.instances import dashboard_path
+
 log = logging.getLogger("plugins.endpoints")
 
 Handler = Callable[..., Awaitable]
@@ -55,7 +57,7 @@ def register(plugin_id: str, method: str, path: str, handler: Handler) -> str:
 
     _REGISTRY[key] = handler
     log.info("Plugin %r registered %s %s", plugin_id, method, path)
-    return f"/api/plugin/{plugin_id}{path}"
+    return f"{dashboard_path()}/api/plugin/{plugin_id}{path}"
 
 
 def unregister_plugin(plugin_id: str) -> int:
@@ -76,6 +78,6 @@ def lookup(plugin_id: str, method: str, path: str) -> Handler | None:
 def declared() -> list[dict]:
     """For the dashboard, so a plugin's own page knows what it may call."""
     return [
-        {"plugin": pid, "method": m, "path": p, "url": f"/api/plugin/{pid}{p}"}
+        {"plugin": pid, "method": m, "path": p, "url": f"{dashboard_path()}/api/plugin/{pid}{p}"}
         for (pid, m, p) in sorted(_REGISTRY)
     ]

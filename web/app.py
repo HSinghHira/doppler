@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import platform
+import re
 import secrets
 import time
 import httpx
@@ -10,20 +11,24 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 from pathlib import Path
+from typing import Annotated
 from dotenv import load_dotenv
 from utils.env_editor import update_env_file
-from fastapi import FastAPI, HTTPException, Request, BackgroundTasks, Form, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import markdown
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 from utils.i18n import get_translations
 
 from dopplerbot import __version__ as DOPPLER_VERSION
-from dopplerbot.database import get_settings, get_settings_by_category, set_settings
+from dopplerbot import instances
+from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
+from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION
 from dopplerbot import logs as bot_logs
 from discord import __version__ as discord_version
@@ -45,6 +50,44 @@ if not SESSION_SECRET_KEY:
     os.environ["SESSION_SECRET_KEY"] = SESSION_SECRET_KEY
 
 app = FastAPI(title="Bot Dashboard")
+
+# ---------------------------------------------------------------------
+
+# WHICH BOT A REQUEST IS ABOUT
+# Everything that concerns one bot is on this router, which is mounted twice at
+# the end of this file: under /bots/<id>, and without a prefix for the main bot,
+# which is where all of it was before there could be more than one.
+bot_router = APIRouter()
+
+
+def current_bot(connection: HTTPConnection) -> BotInstance:
+    bot_id = connection.path_params.get("bot_id", MAIN_BOT_ID)
+    if bot_id == MAIN_BOT_ID:
+        return MAIN_BOT
+    bot = instances.find(bot_id)
+    if bot is None:
+        raise HTTPException(status_code=404, detail="No such bot.")
+    return bot
+
+
+CurrentBot = Annotated[BotInstance, Depends(current_bot)]
+
+# Every bot runs in the one bot container, each on its own port.
+BOT_HOST = os.getenv("BOT_HOST", "doppler_discord_bot")
+
+
+def bot_api(bot: BotInstance) -> str:
+    return f"http://{BOT_HOST}:{bot.port}"
+
+
+async def bot_token(bot: BotInstance) -> str:
+    # The main bot's is read from the environment at call time, not from the
+    # import-time constant: on a fresh install this process starts without one,
+    # and the token entered during setup would otherwise stay invisible until a
+    # restart.
+    if bot.is_main:
+        return os.getenv("DISCORD_BOT_TOKEN", "")
+    return await get_settings("discord_bot_token", "", category="Main", bot_id=bot.id) or ""
 
 
 
@@ -133,6 +176,8 @@ async def is_login_configured() -> bool:
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
+        # /bots/<id>/api/... is an API path like any other, and is answered as one.
+        is_api = re.sub(r"^/bots/[^/]+", "", path).startswith(("/api/", "/ws/"))
 
         if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
             return await call_next(request)
@@ -140,7 +185,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if not is_setup_complete():
             if path.startswith(SETUP_PREFIXES):
                 return await call_next(request)
-            if path.startswith("/api/") or path.startswith("/ws/"):
+            if is_api:
                 return JSONResponse({"detail": "Setup required"}, status_code=503)
             return RedirectResponse("/setup")
 
@@ -148,7 +193,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         if not request.session.get("authorized"):
-            if path.startswith("/api/") or path.startswith("/ws/"):
+            if is_api:
                 return JSONResponse({"detail": "Not authenticated"}, status_code=401)
             return RedirectResponse("/auth/login")
 
@@ -190,8 +235,8 @@ def _avatar_url(user_id, avatar_hash) -> str | None:
     return f"https://cdn.discordapp.com/avatars/{user_id}/{avatar_hash}.png" if avatar_hash else None
 
 
-async def _discord_user(path: str) -> dict | None:
-    token = os.getenv("DISCORD_BOT_TOKEN", "")
+async def _discord_user(path: str, bot: BotInstance = MAIN_BOT) -> dict | None:
+    token = await bot_token(bot)
     if not token:
         return None
     try:
@@ -230,22 +275,21 @@ async def get_user_avatar(user_id: str) -> str | None:
     return _remember(key, _avatar_url(user_id, data.get("avatar")))
 
 
-async def get_bot_info() -> dict:
-    # The token is read at call time, not from the import-time constant: on a
-    # fresh install this process starts without one, and the token entered
-    # during setup would otherwise stay invisible until a restart.
-    if not os.getenv("DISCORD_BOT_TOKEN", ""):
-        return dict(_UNKNOWN_BOT)
+async def get_bot_info(bot: BotInstance = MAIN_BOT) -> dict:
+    unknown = {**_UNKNOWN_BOT, "username": bot.name, "global_name": bot.name} if bot.name else dict(_UNKNOWN_BOT)
+    if not await bot_token(bot):
+        return unknown
 
-    value, fresh = _cached("bot")
+    key = f"bot:{bot.id}"
+    value, fresh = _cached(key)
     if fresh:
         return dict(value)
 
-    data = await _discord_user("/users/@me")
+    data = await _discord_user("/users/@me", bot)
     if data is None:
-        return dict(value) if value else dict(_UNKNOWN_BOT)
+        return dict(value) if value else unknown
 
-    return dict(_remember("bot", {
+    return dict(_remember(key, {
         "username": data.get("username", "Discord Bot"),
         "global_name": data.get("global_name") or data.get("username"),
         "avatar_url": _avatar_url(data.get("id"), data.get("avatar")),
@@ -259,12 +303,20 @@ def forget_identities() -> None:
 
 # ---------------------------------------------------------------------
 
-@app.get("/", response_class=HTMLResponse)
-async def get_dashboard(request: Request):
-    bot_info = await get_bot_info()
+async def _signed_in(request: Request) -> dict:
+    """Who is logged in, for the menu in the corner of every page."""
+    return {
+        "logged_in_username": request.session.get("username", ""),
+        "logged_in_avatar": await get_user_avatar(request.session.get("user_id", "")),
+    }
 
-    settings_main = await get_settings_by_category("Main")
-    settings_modules = await get_settings_by_category("Modules")
+
+@app.get("/bots/{bot_id}", response_class=HTMLResponse)
+async def get_dashboard(request: Request, bot: CurrentBot):
+    bot_info = await get_bot_info(bot)
+
+    settings_main = await get_settings_by_category("Main", bot_id=bot.id)
+    settings_modules = await get_settings_by_category("Modules", bot_id=bot.id)
 
     t = get_translations("en")
 
@@ -274,14 +326,134 @@ async def get_dashboard(request: Request):
         context={
             "t": t,
             "bot": bot_info,
+            "bot_id": bot.id,
+            "is_main": bot.is_main,
             "settings_main": settings_main,
             "settings_modules": settings_modules,
-            "discord_token": os.getenv("DISCORD_BOT_TOKEN", ""),
-            "discord_client_secret": os.getenv("DISCORD_CLIENT_SECRET", ""),
-            "logged_in_username": request.session.get("username", ""),
-            "logged_in_avatar": await get_user_avatar(request.session.get("user_id", "")),
+            "discord_token": await bot_token(bot),
+            "discord_client_secret": os.getenv("DISCORD_CLIENT_SECRET", "") if bot.is_main else "",
+            **await _signed_in(request),
         }
     )
+
+
+# ---------------------------------------------------------------------
+
+# HOME PAGE
+# Every bot this install runs, and where new ones are added. The supervisor in
+# the bot container follows the registry, so nothing here starts a process.
+
+class AddBotPayload(BaseModel):
+    token: str
+
+
+class BotEnabledPayload(BaseModel):
+    enabled: bool
+
+
+def _added_bot(bot: BotInstance) -> BotInstance:
+    # Login is checked against the main bot, so without it nobody gets back in.
+    if bot.is_main:
+        raise HTTPException(status_code=400, detail="The main bot cannot be stopped or removed.")
+    return bot
+
+
+@app.get("/", response_class=HTMLResponse)
+async def get_home(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="home.html",
+        context={
+            "t": get_translations("en"),
+            "version": DOPPLER_VERSION,
+            "portal_url": DISCORD_DEVELOPER_PORTAL_URL,
+            **await _signed_in(request),
+        },
+    )
+
+
+@app.get("/api/bots")
+async def list_bots():
+    async def describe(bot: BotInstance) -> dict:
+        info, stats = await asyncio.gather(
+            get_bot_info(bot), _bot_stats(bot) if bot.enabled else asyncio.sleep(0)
+        )
+        stats = stats or {}
+        # The internal API is up before Discord is, and latency is only known
+        # once the gateway has answered.
+        online = bool(stats.get("connected")) and stats.get("latency_ms") is not None
+        guild_count = stats.get("guild_count", 0)
+        client_id = await get_discord_client_id() if bot.is_main else bot.id
+        return {
+            "id": bot.id,
+            "is_main": bot.is_main,
+            "name": info["global_name"],
+            "username": info["username"],
+            "avatar_url": info["avatar_url"],
+            "status": "stopped" if not bot.enabled else "online" if online else "offline",
+            "server": stats.get("guild_name"),
+            "plugins_running": stats.get("plugins_running"),
+            "latency_ms": stats.get("latency_ms"),
+            "invite_url": _invite_url(client_id) if online and not guild_count else None,
+        }
+
+    return JSONResponse({"bots": await asyncio.gather(*map(describe, instances.load_all()))})
+
+
+@app.post("/api/bots")
+async def add_bot(payload: AddBotPayload):
+    token = payload.token.strip()
+    check = await _verify_bot_token(token)
+    if not check["valid"]:
+        raise HTTPException(status_code=400, detail=check["message"])
+
+    bot_id = check["client_id"]
+    if not instances.is_valid_id(bot_id):
+        raise HTTPException(status_code=502, detail="Discord returned an unexpected application id.")
+
+    main_client_id = await get_discord_client_id()
+    if not main_client_id:
+        raise HTTPException(status_code=503, detail="Could not look up the main bot with Discord. Try again.")
+    if bot_id == main_client_id or instances.find(bot_id):
+        raise HTTPException(status_code=409, detail="This bot has already been added.")
+
+    name = check["bot_username"] or check["application"] or "Discord Bot"
+    # Token first: the supervisor starts the bot as soon as it is listed.
+    await set_settings("discord_bot_token", token, "Main", bot_id=bot_id)
+    try:
+        instances.add(bot_id, name)
+    except ValueError as e:  # added by another request in the meantime
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    _identity_cache.pop(f"bot:{bot_id}", None)
+
+    return JSONResponse({
+        "id": bot_id,
+        "name": name,
+        "invite_url": _invite_url(bot_id),
+        "missing_intents": check["missing_intents"],
+    })
+
+
+@app.post("/api/bots/{bot_id}/enabled")
+async def set_bot_enabled(bot: CurrentBot, payload: BotEnabledPayload):
+    instances.update(_added_bot(bot).id, enabled=payload.enabled)
+    return JSONResponse({"status": "ok"})
+
+
+@app.post("/api/bots/{bot_id}/restart")
+async def restart_bot(bot: CurrentBot):
+    instances.update(_added_bot(bot).id, restart=True)
+    return JSONResponse({"status": "ok"})
+
+
+@app.delete("/api/bots/{bot_id}")
+async def remove_bot(bot: CurrentBot):
+    """Stop a bot and forget its token. Its settings stay on disk."""
+    instances.remove(_added_bot(bot).id)
+    await set_settings("discord_bot_token", "", "Main", bot_id=bot.id)
+    await close_db(bot.id)
+    _identity_cache.pop(f"bot:{bot.id}", None)
+    return JSONResponse({"status": "ok"})
 
 
 # ---------------------------------------------------------------------
@@ -290,6 +462,21 @@ async def get_dashboard(request: Request):
 # Both values are verified against Discord before they can be saved, so a typo
 # cannot leave the install in a state where the dashboard is unreachable and the
 # bot will not start.
+
+# The privileged intents the bot asks Discord for. Without them Discord closes
+# the connection, so a bot that lacks one never comes online. Each has two flag
+# bits: one for verified applications, one for those in fewer than 100 servers.
+_REQUIRED_INTENTS = (
+    ("Server Members Intent", (1 << 14) | (1 << 15)),
+    ("Message Content Intent", (1 << 18) | (1 << 19)),
+)
+
+
+def _missing_intents(flags) -> list[str]:
+    if not isinstance(flags, int):
+        return []
+    return [name for name, bits in _REQUIRED_INTENTS if not flags & bits]
+
 
 async def _verify_bot_token(token: str) -> dict:
     """Ask Discord who this token belongs to. Also yields the client id."""
@@ -318,6 +505,7 @@ async def _verify_bot_token(token: str) -> dict:
         "client_id": app_info.get("id"),
         "application": app_info.get("name", ""),
         "bot_username": bot_user.get("username", ""),
+        "missing_intents": _missing_intents(app_info.get("flags")),
     }
 
 
@@ -394,6 +582,25 @@ async def setup_validate_secret(payload: SetupSecretPayload):
 INVITE_PERMISSIONS = 1099796925494
 
 
+def _invite_url(client_id: str | None) -> str | None:
+    if not client_id:
+        return None
+    return (
+        f"{DISCORD_OAUTH_AUTHORIZE_URL}?client_id={client_id}"
+        f"&scope=bot+applications.commands&permissions={INVITE_PERMISSIONS}"
+    )
+
+
+async def _bot_stats(bot: BotInstance) -> dict | None:
+    """What the bot says about itself, or None while it is not answering."""
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"{bot_api(bot)}/internal/stats", timeout=3.0)
+        return response.json() if response.status_code == 200 else None
+    except Exception:
+        return None
+
+
 @app.get("/api/setup/status")
 async def setup_status():
     """Whether the bot is up yet, and whether it has joined a server.
@@ -403,22 +610,11 @@ async def setup_status():
     the bot is actually in a guild to check ownership against.
     """
     client_id = await get_discord_client_id()
-    invite_url = (
-        f"{DISCORD_OAUTH_AUTHORIZE_URL}?client_id={client_id}"
-        f"&scope=bot+applications.commands&permissions={INVITE_PERMISSIONS}"
-        if client_id else None
-    )
-
-    online, guilds = False, 0
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{BOT_INTERNAL_API}/internal/stats", timeout=3.0)
-        if response.status_code == 200:
-            stats = response.json()
-            online = bool(stats.get("connected"))
-            guilds = stats.get("guild_count", 0)
-    except Exception:
-        pass  # not up yet; the page keeps waiting
+    # Nothing yet just means it is not up; the page keeps waiting.
+    stats = await _bot_stats(MAIN_BOT) or {}
+    online = bool(stats.get("connected"))
+    guilds = stats.get("guild_count", 0)
+    invite_url = _invite_url(client_id)
 
     return JSONResponse({"bot_online": online, "guild_count": guilds, "invite_url": invite_url})
 
@@ -502,8 +698,11 @@ async def plugin_api_docs(request: Request):
 # ---------------------------------------------------------------------
 
 # SYSTEM & API KEYS ENDPOINTS
-@app.get("/api/settings/system")
-async def get_system_settings():
+@bot_router.get("/api/settings/system")
+async def get_system_settings(bot: CurrentBot):
+    if not bot.is_main:
+        return {"discord_bot_token": await bot_token(bot)}
+
     load_dotenv(dotenv_path=env_path, override=True)
     return {
         "discord_bot_token": os.getenv("DISCORD_BOT_TOKEN", ""),
@@ -512,13 +711,37 @@ async def get_system_settings():
 
 # ---------------------------------------------------------------------
 
+async def _replace_token(bot: BotInstance, token: str) -> dict:
+    """Give an added bot a new token for the same Discord application."""
+    if token == await bot_token(bot):
+        return {"status": "ok"}
+
+    check = await _verify_bot_token(token)
+    if not check["valid"]:
+        raise HTTPException(status_code=400, detail=check["message"])
+    if check["client_id"] != bot.id:
+        raise HTTPException(
+            status_code=400,
+            detail="That token belongs to a different bot. Add it from the home page instead.",
+        )
+
+    await set_settings("discord_bot_token", token, "Main", bot_id=bot.id)
+    instances.update(bot.id, restart=True)
+    forget_identities()
+    return {"status": "restarting"}
+
+
 # TOKEN & API KEYS SAVE
-@app.post("/api/settings/system")
+@bot_router.post("/api/settings/system")
 async def save_new_key(
+    bot: CurrentBot,
     background_tasks: BackgroundTasks,
     DISCORD_BOT_TOKEN: str = Form(...),
     DISCORD_CLIENT_SECRET: str = Form(""),
 ):
+    if not bot.is_main:
+        return await _replace_token(bot, DISCORD_BOT_TOKEN.strip())
+
     current_token = os.getenv("DISCORD_BOT_TOKEN", "")
     token_changed = False
 
@@ -540,22 +763,22 @@ async def save_new_key(
 # ---------------------------------------------------------------------
 
 # CATEGORY SETTINGS ENDPOINTS
-@app.get("/api/settings/{category}")
-async def api_get_settings(category: str):
-    settings = await get_settings_by_category(category)
+@bot_router.get("/api/settings/{category}")
+async def api_get_settings(bot: CurrentBot, category: str):
+    settings = await get_settings_by_category(category, bot_id=bot.id)
     return JSONResponse(settings)
 
 # ---------------------------------------------------------------------
 
 # SAVE SETTINGS
-@app.post("/api/save-settings")
-async def save_settings(request: Request):
+@bot_router.post("/api/save-settings")
+async def save_settings(bot: CurrentBot, request: Request):
     data = await request.json()
     category = data.get("category", "Main")
     settings = data.get("settings", {})
 
     for key, value in settings.items():
-        await set_settings(key, str(value), category)
+        await set_settings(key, str(value), category, bot_id=bot.id)
 
     return JSONResponse({"status": "ok", "message": "Settings saved successfully!"})
 
@@ -565,18 +788,18 @@ async def save_settings(request: Request):
 
 # The bot process owns the plugin registry -- it is the one that imports the
 # code and holds the running instances -- so the dashboard only proxies to it.
-BOT_INTERNAL_API = "http://doppler_discord_bot:8001"
 BROKER_API = os.getenv("BROKER_URL", "http://doppler_service_broker:8002")
 
 
-async def _call_bot(method: str, path: str, payload: dict | None = None) -> dict:
+async def _call_bot(bot: BotInstance, method: str, path: str, payload: dict | None = None,
+                    timeout: float = 15.0) -> dict:
     """Call the bot's internal API, turning transport errors into HTTP 503."""
     try:
         async with httpx.AsyncClient() as client:
             if method == "GET":
-                response = await client.get(f"{BOT_INTERNAL_API}{path}", timeout=10.0)
+                response = await client.get(f"{bot_api(bot)}{path}", timeout=10.0)
             else:
-                response = await client.post(f"{BOT_INTERNAL_API}{path}", json=payload or {}, timeout=15.0)
+                response = await client.post(f"{bot_api(bot)}{path}", json=payload or {}, timeout=timeout)
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Bot is not reachable: {e}") from e
 
@@ -588,6 +811,22 @@ async def _call_bot(method: str, path: str, payload: dict | None = None) -> dict
         raise HTTPException(status_code=response.status_code, detail=detail)
 
     return response.json()
+
+
+async def _tell_other_bots(origin: BotInstance, path: str, payload: dict) -> None:
+    """Pass a change to the shared plugins folder on to every other bot.
+
+    One that is not answering is skipped: it reads the folder when it starts.
+    """
+    async def tell(bot: BotInstance):
+        try:
+            await _call_bot(bot, "POST", path, payload, timeout=60.0)
+        except HTTPException as e:
+            logging.warning("Could not tell bot %s about %s: %s", bot.id, path, e.detail)
+
+    await asyncio.gather(*(
+        tell(bot) for bot in instances.load_all() if bot.enabled and bot.id != origin.id
+    ))
 
 
 async def _call_broker(method: str, path: str, payload: dict | None = None) -> dict:
@@ -616,20 +855,20 @@ class ProviderPayload(BaseModel):
     values: dict
 
 
-@app.get("/api/providers")
+@bot_router.get("/api/providers")
 async def get_providers():
     """Provider settings and which keys are set. Never the keys themselves."""
     return JSONResponse(await _call_broker("GET", "/providers"))
 
 
-@app.get("/api/providers/models")
+@bot_router.get("/api/providers/models")
 async def get_provider_models(provider: str = ""):
     """What the selected provider currently offers, asked of the provider."""
     path = f"/ai/models?provider={provider}" if provider else "/ai/models"
     return JSONResponse(await _call_broker("GET", path))
 
 
-@app.post("/api/providers")
+@bot_router.post("/api/providers")
 async def set_providers(payload: ProviderPayload):
     return JSONResponse(await _call_broker(
         "POST", "/providers", {"section": payload.section, "values": payload.values}
@@ -650,35 +889,35 @@ class PluginSettingsPayload(BaseModel):
     values: dict
 
 
-@app.get("/api/plugins")
-async def list_plugins():
-    return JSONResponse(await _call_bot("GET", "/internal/plugins"))
+@bot_router.get("/api/plugins")
+async def list_plugins(bot: CurrentBot):
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugins"))
 
 
-@app.post("/api/plugins/rescan")
-async def rescan_plugins():
+@bot_router.post("/api/plugins/rescan")
+async def rescan_plugins(bot: CurrentBot):
     """Re-scan the plugins directory, e.g. after a plugin was added on disk."""
-    return JSONResponse(await _call_bot("POST", "/internal/plugins/rescan"))
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/plugins/rescan"))
 
 
-@app.post("/api/plugins/toggle")
-async def toggle_plugin(payload: PluginTogglePayload):
+@bot_router.post("/api/plugins/toggle")
+async def toggle_plugin(bot: CurrentBot, payload: PluginTogglePayload):
     return JSONResponse(await _call_bot(
-        "POST", "/internal/plugins/toggle",
+        bot, "POST", "/internal/plugins/toggle",
         {"plugin": payload.plugin, "enabled": payload.enabled},
     ))
 
 
-@app.post("/api/plugins/reload")
-async def reload_plugin(payload: PluginActionPayload):
+@bot_router.post("/api/plugins/reload")
+async def reload_plugin(bot: CurrentBot, payload: PluginActionPayload):
     """Swap a plugin's code in place, without restarting the bot."""
-    return JSONResponse(await _call_bot("POST", "/internal/plugins/reload", {"plugin": payload.plugin}))
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/plugins/reload", {"plugin": payload.plugin}))
 
 
-@app.post("/api/plugins/settings")
-async def save_plugin_settings(payload: PluginSettingsPayload):
+@bot_router.post("/api/plugins/settings")
+async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload):
     return JSONResponse(await _call_bot(
-        "POST", "/internal/plugins/settings",
+        bot, "POST", "/internal/plugins/settings",
         {"plugin": payload.plugin, "values": payload.values},
     ))
 
@@ -699,66 +938,72 @@ class InstallPayload(BaseModel):
     plugin: str
 
 
-@app.get("/api/plugins/sources")
-async def list_sources():
-    return JSONResponse(await _call_bot("GET", "/internal/sources"))
+@bot_router.get("/api/plugins/sources")
+async def list_sources(bot: CurrentBot):
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/sources"))
 
 
-@app.get("/api/plugins/catalog")
-async def plugin_catalog():
+@bot_router.get("/api/plugins/catalog")
+async def plugin_catalog(bot: CurrentBot):
     """Everything the configured sources offer, with install state and trust."""
-    return JSONResponse(await _call_bot("GET", "/internal/catalog"))
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/catalog"))
 
 
-@app.post("/api/plugins/sources/add")
-async def add_source(payload: SourcePayload):
-    return JSONResponse(await _call_bot("POST", "/internal/sources/add", payload.model_dump()))
+@bot_router.post("/api/plugins/sources/add")
+async def add_source(bot: CurrentBot, payload: SourcePayload):
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/add", payload.model_dump()))
 
 
-@app.post("/api/plugins/sources/trust")
-async def trust_source(payload: SourceTrustPayload):
-    return JSONResponse(await _call_bot("POST", "/internal/sources/trust", payload.model_dump()))
+@bot_router.post("/api/plugins/sources/trust")
+async def trust_source(bot: CurrentBot, payload: SourceTrustPayload):
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/trust", payload.model_dump()))
 
 
-@app.post("/api/plugins/sources/remove")
-async def remove_source(payload: SourceTrustPayload):
-    return JSONResponse(await _call_bot("POST", "/internal/sources/remove", {"name": payload.name}))
+@bot_router.post("/api/plugins/sources/remove")
+async def remove_source(bot: CurrentBot, payload: SourceTrustPayload):
+    return JSONResponse(await _call_bot(bot, "POST", "/internal/sources/remove", {"name": payload.name}))
 
 
-@app.post("/api/plugins/install")
-async def install_plugin(payload: InstallPayload):
-    return JSONResponse(await _call_bot("POST", "/internal/plugins/install", payload.model_dump()))
+@bot_router.post("/api/plugins/install")
+async def install_plugin(bot: CurrentBot, payload: InstallPayload):
+    result = await _call_bot(bot, "POST", "/internal/plugins/install", payload.model_dump(), timeout=300.0)
+    await _tell_other_bots(bot, "/internal/plugins/installed-elsewhere", {"plugin": payload.plugin})
+    return JSONResponse(result)
 
 
-@app.post("/api/plugins/uninstall")
-async def uninstall_plugin(payload: PluginActionPayload):
-    return JSONResponse(await _call_bot("POST", "/internal/plugins/uninstall", {"plugin": payload.plugin}))
+@bot_router.post("/api/plugins/uninstall")
+async def uninstall_plugin(bot: CurrentBot, payload: PluginActionPayload):
+    # The files are shared, so every bot has to stop running them first.
+    await _tell_other_bots(bot, "/internal/plugins/unload", {"plugin": payload.plugin})
+    result = await _call_bot(bot, "POST", "/internal/plugins/uninstall", {"plugin": payload.plugin})
+    await _tell_other_bots(bot, "/internal/plugins/rescan", {})
+    return JSONResponse(result)
 
-@app.get("/api/bot-info")
-async def bot_info():
+@bot_router.get("/api/bot-info")
+async def bot_info(bot: CurrentBot):
     """The bot's name and avatar, for plugin pages to render alongside a preview."""
-    return JSONResponse(await get_bot_info())
+    return JSONResponse(await get_bot_info(bot))
 
 
-@app.get("/api/guild/options")
-async def guild_options():
+@bot_router.get("/api/guild/options")
+async def guild_options(bot: CurrentBot):
     """Channels, categories and roles of the home guild, for the pickers."""
-    return JSONResponse(await _call_bot("GET", "/internal/guild/options"))
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/guild/options"))
 
 
-@app.get("/api/plugin-pages")
-async def list_plugin_pages():
-    return JSONResponse(await _call_bot("GET", "/internal/plugin-pages"))
+@bot_router.get("/api/plugin-pages")
+async def list_plugin_pages(bot: CurrentBot):
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-pages"))
 
 
-@app.get("/api/plugin-page/{plugin_id}")
-async def get_plugin_page(plugin_id: str):
+@bot_router.get("/api/plugin-page/{plugin_id}")
+async def get_plugin_page(bot: CurrentBot, plugin_id: str):
     """The plugin's own HTML, returned as text for the dashboard to sandbox.
 
     Deliberately not served as text/html at its own URL: that would give it the
     dashboard's origin, which is exactly what the sandbox exists to prevent.
     """
-    url = f"{BOT_INTERNAL_API}/internal/plugin-page/{plugin_id}"
+    url = f"{bot_api(bot)}/internal/plugin-page/{plugin_id}"
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(url, timeout=15.0)
@@ -772,23 +1017,23 @@ async def get_plugin_page(plugin_id: str):
     return JSONResponse({"status": "ok", "html": response.text})
 
 
-@app.get("/api/plugin-endpoints")
-async def list_plugin_endpoints():
+@bot_router.get("/api/plugin-endpoints")
+async def list_plugin_endpoints(bot: CurrentBot):
     """What the installed plugins expose, so a plugin's own page can find it."""
-    return JSONResponse(await _call_bot("GET", "/internal/plugin-endpoints"))
+    return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-endpoints"))
 
 
 # Singular "plugin" on purpose: /api/plugins/* is the plugin management API, and
 # a catch-all there would shadow it.
-@app.api_route("/api/plugin/{plugin_id}/{path:path}",
+@bot_router.api_route("/api/plugin/{plugin_id}/{path:path}",
                methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-async def call_plugin_endpoint(plugin_id: str, path: str, request: Request):
+async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, request: Request):
     """Forward to a plugin's own endpoint, behind the dashboard's login.
 
     The body is streamed through untouched so a plugin can accept uploads as
     well as JSON.
     """
-    url = f"{BOT_INTERNAL_API}/internal/plugin/{plugin_id}/{path}"
+    url = f"{bot_api(bot)}/internal/plugin/{plugin_id}/{path}"
     headers = {
         k: v for k, v in request.headers.items()
         if k.lower() in ("content-type", "accept")
@@ -821,8 +1066,8 @@ async def schedule_restart():
 # ---------------------------------------------------------------------
 
 # DASHBOARD STATS (host CPU/RAM + the bot process's own uptime/latency)
-@app.get("/api/stats")
-async def get_stats():
+@bot_router.get("/api/stats")
+async def get_stats(bot: CurrentBot):
     mem = psutil.virtual_memory()
 
     stats = {
@@ -830,16 +1075,8 @@ async def get_stats():
         "memory_percent": mem.percent,
         "memory_used_mb": round(mem.used / (1024 * 1024)),
         "memory_total_mb": round(mem.total / (1024 * 1024)),
-        "bot": None,
+        "bot": await _bot_stats(bot),
     }
-
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get("http://doppler_discord_bot:8001/internal/stats", timeout=3.0)
-            if response.status_code == 200:
-                stats["bot"] = response.json()
-    except Exception as e:
-        print(f"Failed to fetch bot stats: {e}")
 
     return JSONResponse(stats)
 
@@ -848,8 +1085,8 @@ async def get_stats():
 # LIVE LOG STREAM
 # Tails the bot's current log file (shared through the same bind mount) and
 # pushes new lines to the browser over a WebSocket.
-@app.websocket("/ws/logs")
-async def stream_logs(websocket: WebSocket):
+@bot_router.websocket("/ws/logs")
+async def stream_logs(bot: CurrentBot, websocket: WebSocket):
     # AuthMiddleware doesn't run for WebSocket connections, so the same check
     # (including the same bypass while login isn't configured yet) is repeated
     # here. SessionMiddleware itself does populate the session for WebSockets.
@@ -860,7 +1097,7 @@ async def stream_logs(websocket: WebSocket):
     await websocket.accept()
 
     try:
-        path = bot_logs.current_log()
+        path = bot_logs.current_log(bot.id)
         last_size = 0
 
         if path is not None and path.exists():
@@ -875,7 +1112,7 @@ async def stream_logs(websocket: WebSocket):
 
             # Re-resolved every tick: restarting the bot opens a new file, and
             # the stream has to follow it rather than sit on the finished one.
-            newest = bot_logs.current_log()
+            newest = bot_logs.current_log(bot.id)
             if newest is None:
                 continue
             if newest != path:
@@ -939,7 +1176,7 @@ def _plugin_lines(plugins: list[dict]) -> list[str]:
     return out
 
 
-async def _diagnostics_report() -> str:
+async def _diagnostics_report(bot: BotInstance) -> str:
     lines = [
         "Doppler diagnostics report",
         f"generated  {datetime.now(timezone.utc).isoformat(timespec='seconds')}",
@@ -972,7 +1209,7 @@ async def _diagnostics_report() -> str:
         lines.append("")
 
     async def bot_state():
-        stats = await _call_bot("GET", "/internal/stats")
+        stats = await _call_bot(bot, "GET", "/internal/stats")
         return [
             f"  started at   {stats.get('started_at', '?')}",
             f"  uptime       {stats.get('uptime_seconds', '?')} s",
@@ -982,7 +1219,7 @@ async def _diagnostics_report() -> str:
         ]
 
     async def plugins():
-        return _plugin_lines((await _call_bot("GET", "/internal/plugins")).get("plugins", []))
+        return _plugin_lines((await _call_bot(bot, "GET", "/internal/plugins")).get("plugins", []))
 
     async def providers():
         data = (await _call_broker("GET", "/providers")).get("providers", {})
@@ -998,7 +1235,10 @@ async def _diagnostics_report() -> str:
         return out or ["  nothing configured"]
 
     async def services():
-        running = (await _call_broker("GET", "/services")).get("services", [])
+        running = [
+            service for service in (await _call_broker("GET", "/services")).get("services", [])
+            if service.get("bot", MAIN_BOT_ID) == bot.id
+        ]
         out = []
         for service in running:
             out.append(
@@ -1014,7 +1254,7 @@ async def _diagnostics_report() -> str:
     await section("SIDECAR SERVICES", services)
 
     lines.append("=" * 72)
-    path = bot_logs.current_log()
+    path = bot_logs.current_log(bot.id)
     lines.append(f"LOG  {path.name if path else '(none)'}")
     lines.append("=" * 72)
     if path is not None and path.exists():
@@ -1025,12 +1265,12 @@ async def _diagnostics_report() -> str:
     return "\n".join(lines)
 
 
-@app.get("/api/diagnostics")
-async def download_diagnostics():
+@bot_router.get("/api/diagnostics")
+async def download_diagnostics(bot: CurrentBot):
     """One file describing this install, with the current log at the end."""
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
     return Response(
-        content=await _diagnostics_report(),
+        content=await _diagnostics_report(bot),
         media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="doppler-report-{stamp}.txt"'},
     )
@@ -1134,7 +1374,7 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
     try:
         async with httpx.AsyncClient() as client:
             check_res = await client.post(
-                "http://doppler_discord_bot:8001/internal/check-admin",
+                f"{bot_api(MAIN_BOT)}/internal/check-admin",
                 json={"user_id": user_id},
                 timeout=5.0,
             )
@@ -1158,3 +1398,9 @@ async def auth_callback(request: Request, code: str | None = None, state: str | 
 async def auth_logout(request: Request):
     request.session.clear()
     return RedirectResponse("/auth/login")
+
+# ---------------------------------------------------------------------
+
+# Last, once every route is on the router.
+app.include_router(bot_router, prefix="/bots/{bot_id}")
+app.include_router(bot_router, include_in_schema=False)

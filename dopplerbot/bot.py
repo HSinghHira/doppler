@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
 from dopplerbot import __version__
+from dopplerbot.instances import MAIN_PORT
 from dopplerbot import logs as bot_logs
 from dopplerbot.database import init_db, get_settings, set_settings, close_db
 from dopplerbot.plugins import PluginRegistry
@@ -105,6 +106,7 @@ async def handle_stats(request):
         # number says nothing there -- but first-run setup waits on it to know
         # whether the bot has been invited anywhere yet.
         "guild_count": len(bot.guilds),
+        "guild_name": bot.guilds[0].name if bot.guilds else None,
         "plugins_running": len(bot.plugins.loaded),
         "plugins_total": len(bot.plugins.manifests),
         # discord.py has two sentinels here: nan while there is no websocket at
@@ -272,10 +274,14 @@ async def handle_install_plugin(request):
         # memory with the new files sitting unused on disk.
         await bot.plugins.reload(plugin_id)
         schedule_sync()
-    elif await bot.plugins.is_enabled(plugin_id):
+    elif await bot.plugins.has_enabled_state(plugin_id):
+        if await bot.plugins.is_enabled(plugin_id):
+            await bot.plugins.load(plugin_id)
+            schedule_sync()
+    elif plugin_id in bot.plugins.manifests and bot.plugins.manifests[plugin_id].default_enabled:
         # Installing something and then having to switch it on separately is a
         # pointless extra step when the plugin says it wants to be on.
-        await bot.plugins.load(plugin_id)
+        await bot.plugins.set_enabled(plugin_id, True)
         schedule_sync()
 
     return web.json_response({
@@ -283,6 +289,21 @@ async def handle_install_plugin(request):
         "running": plugin_id in bot.plugins.loaded,
         "error": bot.plugins.errors.get(plugin_id),
     })
+
+
+# The plugins folder is shared, so a change made through one bot reaches the
+# others too. The dashboard tells them with these two.
+async def handle_plugin_installed_elsewhere(request):
+    await bot.plugins.adopt_shared_install((await request.json()).get("plugin"))
+    schedule_sync()
+    return web.json_response({"status": "ok"})
+
+
+async def handle_unload_plugin(request):
+    plugin_id = (await request.json()).get("plugin")
+    if await bot.plugins.unload(plugin_id, stop_services=True):
+        schedule_sync()
+    return web.json_response({"status": "ok"})
 
 
 async def handle_uninstall_plugin(request):
@@ -389,6 +410,8 @@ async def start_internal_api():
     app.router.add_get("/internal/catalog", handle_catalog)
     app.router.add_post("/internal/plugins/install", handle_install_plugin)
     app.router.add_post("/internal/plugins/uninstall", handle_uninstall_plugin)
+    app.router.add_post("/internal/plugins/installed-elsewhere", handle_plugin_installed_elsewhere)
+    app.router.add_post("/internal/plugins/unload", handle_unload_plugin)
     app.router.add_get("/internal/plugin-endpoints", handle_list_plugin_endpoints)
     app.router.add_get("/internal/guild/options", handle_guild_options)
     app.router.add_get("/internal/plugin-pages", handle_list_plugin_pages)
@@ -398,9 +421,11 @@ async def start_internal_api():
     # stats tab) — per-request access logs here are just noise in the log file.
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", 8001)
+    # Every bot runs in the same container, so each needs a port of its own.
+    port = int(os.getenv("DOPPLER_INTERNAL_PORT") or MAIN_PORT)
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    logging.info("Internal Bot API started on port 8001")
+    logging.info(f"Internal Bot API started on port {port}")
 
 # ---------------------------------------------------------------------
 

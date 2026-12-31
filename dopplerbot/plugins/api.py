@@ -37,11 +37,12 @@ import httpx
 
 from dopplerbot import ai as core_ai
 from dopplerbot.ai import AIError  # re-exported for plugins
+from dopplerbot.instances import CURRENT_BOT_ID
 from dopplerbot.database import SAVEDATA_DIR, get_settings, get_settings_by_category, set_settings
 from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase
-from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec
+from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec, sidecar_name
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -243,7 +244,9 @@ class ServiceManager:
             async with httpx.AsyncClient() as client:
                 response = await client.post(
                     f"{BROKER_URL}/services/start",
-                    json={"plugin": self._manifest.id, "service": name, "env": env},
+                    json={
+                        "plugin": self._manifest.id, "service": name, "env": env, "bot": CURRENT_BOT_ID,
+                    },
                     timeout=180.0,  # the first start may have to pull the image
                 )
         except Exception as e:
@@ -267,7 +270,7 @@ class ServiceManager:
         if not spec.port:
             return True
 
-        host = f"doppler_plg_{self._manifest.id}_{name}"
+        host = sidecar_name(self._manifest.id, name, CURRENT_BOT_ID)
         deadline = asyncio.get_running_loop().time() + timeout
 
         while asyncio.get_running_loop().time() < deadline:
@@ -288,7 +291,7 @@ class ServiceManager:
             async with httpx.AsyncClient() as client:
                 response = await client.post(
                     f"{BROKER_URL}/services/stop",
-                    json={"plugin": self._manifest.id, "service": name},
+                    json={"plugin": self._manifest.id, "service": name, "bot": CURRENT_BOT_ID},
                     timeout=60.0,
                 )
         except Exception as e:

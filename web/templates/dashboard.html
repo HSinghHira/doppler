@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="en">
 
 <head>
     <meta charset="UTF-8">
@@ -9,14 +9,18 @@
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Custom Stylesheet -->
-    <link rel="stylesheet" href="static/style.css">
+    <link rel="stylesheet" href="/static/style.css">
 </head>
 
-<body class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
+<body data-bot-id="{{ bot_id }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
 
     <!-- NAVBAR -->
     <nav class="bg-[#2b2d31] border-b border-[#3f4147] px-6 py-3 mb-6 flex items-center gap-4 shadow-md">
         <div class="flex-1 min-w-0 flex items-center gap-3">
+            <a href="/" title="{{ t.home.back }}"
+                class="shrink-0 text-gray-400 hover:text-white hover:bg-[#35373c] rounded px-2 py-1 text-sm font-semibold transition">
+                ← {{ t.home.nav }}
+            </a>
             <!-- Dynamic bot avatar -->
             {% if bot.avatar_url %}
             <img src="{{ bot.avatar_url }}" alt="Bot Avatar" class="w-8 h-8 rounded-full border border-indigo-500">
@@ -136,7 +140,7 @@
                 <div class="flex items-center justify-between mb-2">
                     <h2 class="text-xs font-bold text-gray-400 uppercase tracking-wider">{{ t.stats.live_logs }}</h2>
                     <div class="flex items-center gap-3">
-                        <a href="/api/diagnostics" download
+                        <a href="/bots/{{ bot_id }}/api/diagnostics" download
                            class="text-[10px] font-semibold text-gray-400 hover:text-white transition"
                            title="Versions, plugins, services and this run's log, in one file">⬇ Diagnostics</a>
                         <span class="flex items-center gap-2">
@@ -346,6 +350,7 @@
                     <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.system.field1_description }} </p>
                 </div>
 
+                {% if is_main %}
                 <!-- Discord OAuth Client Secret (enables dashboard login) -->
                 <div>
                     <label class="block text-xs font-bold text-gray-400 uppercase mb-1.5"> {{
@@ -358,6 +363,7 @@
                     </div>
                     <p class="text-[11px] text-gray-400 mt-1"> {{ t.settings.system.field2_description }} </p>
                 </div>
+                {% endif %}
 
                 <div class="pt-2">
                     <button type="submit"

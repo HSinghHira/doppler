@@ -25,6 +25,7 @@ import types
 from dataclasses import dataclass
 from pathlib import Path
 
+from dopplerbot import instances
 from dopplerbot.database import get_settings_by_category, set_settings
 from dopplerbot.plugins.api import Plugin, PluginContext, ServiceUnavailable, SettingType
 from dopplerbot.plugins.manifest import (
@@ -187,8 +188,29 @@ class PluginRegistry:
         states = await get_settings_by_category(ENABLED_CATEGORY)
         if plugin_id in states:
             return states[plugin_id].strip().lower() == "true"
+        # The plugins folder is shared by every bot, so an added bot starts out
+        # with whatever the others installed. It runs only what it was told to.
+        if instances.CURRENT_BOT_ID != instances.MAIN_BOT_ID:
+            return False
         manifest = self.manifests.get(plugin_id)
         return manifest.default_enabled if manifest else False
+
+    async def has_enabled_state(self, plugin_id: str) -> bool:
+        """Whether anyone has decided about this plugin for this bot yet."""
+        return plugin_id in await get_settings_by_category(ENABLED_CATEGORY)
+
+    async def adopt_shared_install(self, plugin_id: str) -> None:
+        """Follow an install or upgrade made through another bot's dashboard.
+
+        Running plugins move to the new code. A plugin new to this bot is
+        recorded as off, or a restart would quietly turn it on here because of
+        what someone installed for a different bot.
+        """
+        self.discover()
+        if plugin_id in self.loaded:
+            await self.reload(plugin_id)
+        elif plugin_id in self.manifests and not await self.has_enabled_state(plugin_id):
+            await set_settings(plugin_id, "false", ENABLED_CATEGORY)
 
     async def set_enabled(self, plugin_id: str, enabled: bool) -> bool:
         """Persist a plugin's on/off state and apply it immediately."""

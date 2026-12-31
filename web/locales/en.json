@@ -3,6 +3,23 @@
         "dashboard": "Dashboard",
         "logout": "Log out"
     },
+    "home": {
+        "nav": "All bots",
+        "back": "Back to all bots",
+        "title": "Your bots",
+        "description": "Each bot has its own server, plugins, settings and log.",
+        "add": "Add a bot",
+        "loading": "Loading bots...",
+        "add_title": "Add a bot",
+        "add_portal": "Create an application in the Discord Developer Portal, or open one you already have.",
+        "add_intents": "On its Bot page, turn on Server Members Intent and Message Content Intent.",
+        "add_token": "On the same page, choose Reset Token and paste the token here.",
+        "token": "Bot token",
+        "cancel": "Cancel",
+        "done": "Done",
+        "invite_hint": "The first server it joins becomes its home. It leaves any other server it is invited to.",
+        "invite": "Invite to a server"
+    },
     "tabs": {
         "stats": "📊 Stats",
         "plugins": "🧠 Plugins",

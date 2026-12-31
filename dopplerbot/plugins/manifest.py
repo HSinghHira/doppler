@@ -145,6 +145,16 @@ def is_api_compatible(api_version: str) -> bool:
     return want_major == have_major and want_minor <= have_minor
 
 
+def sidecar_name(plugin_id: str, service_name: str, bot_id: str = "main") -> str:
+    """Container name, and so hostname, of a plugin's sidecar.
+
+    Each bot gets its own: two bots running the same plugin may well configure
+    it differently, and turning it off in one must not take it from the other.
+    """
+    name = f"doppler_plg_{plugin_id}_{service_name}"
+    return name if bot_id == "main" else f"{name}_{bot_id}"
+
+
 _SERVICE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 _ENV_NAME_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 

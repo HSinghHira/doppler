@@ -242,6 +242,9 @@ login. For settings a generated form cannot express. The handler takes an
 `aiohttp.web.Request`; returning a dict is shorthand for a JSON response.
 Removed automatically when the plugin unloads.
 
+On a bot added from the home page the address starts with `/bots/<bot id>`.
+`add_endpoint` returns the right one, and `doppler.call` in a plugin page uses it.
+
 ```python
 async def list_items(self, request):
     return {"items": [...]}
@@ -346,7 +349,7 @@ network only.
 
 ```python
 service = await self.ctx.services.start("lavalink")
-service["uri"]   # http://doppler_plg_<plugin>_<service>:<port>
+service["uri"]   # http://doppler_plg_<plugin>_<service>:<port>, plus the bot's id for an added bot
 await self.ctx.services.wait_until_ready("lavalink")   # the port takes time to open
 ```
 
