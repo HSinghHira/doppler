@@ -4,7 +4,7 @@ Reference for writing a Doppler plugin. This file is the reference itself: a
 running dashboard renders it at `/docs/plugins`, with the API version that
 install actually implements shown in the header.
 
-**Plugin API 2.1**
+**Plugin API 2.3**
 
 - [Overview](#overview)
 - [Quick start](#quick-start)
@@ -12,6 +12,7 @@ install actually implements shown in the header.
 - [The Plugin class](#the-plugin-class)
 - [Settings](#settings)
 - [The context](#the-context)
+- [Several bots](#several-bots)
 - [Pages](#pages)
 - [Sidecar services](#sidecar-services)
 - [Publishing](#publishing)
@@ -113,10 +114,18 @@ without importing its Python.
 
 A plugin loads when its `api_version` has the **same major** as the API the bot
 implements and a **minor no newer** than it. Growing the API is therefore safe:
-a plugin written against 2.0 keeps loading on a bot implementing 2.1. Asking for
+a plugin written against 2.0 keeps loading on a bot implementing 2.3. Asking for
 more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
+
+2.2 is the one gap: upstream Doppler uses that number for an economy API this bot
+does not have, so a plugin asking for 2.2 is refused.
+
+| Version | Added |
+| --- | --- |
+| 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
+| 2.1 | The `category` setting type |
 
 ## The Plugin class
 
@@ -139,6 +148,22 @@ Cogs and views registered through `self.ctx` are removed automatically on
 unload — you do not need to undo them in `teardown()`. Use it for what the
 context does not know about: background tasks to cancel, connections to close.
 Anything you leave running will still be running after a reload.
+
+### When `setup()` fails
+
+If `setup()` raises, the plugin is shown as failed and everything it did up to
+then is undone: cogs, views, endpoints, listeners and commands are removed, the
+database is closed, sidecars are stopped, and every asyncio task started during
+`setup()` is cancelled. Pressing **Reload** starts from a clean slate.
+
+- `teardown()` is **not** called, since it could not rely on what `setup()` had
+  got to. Close anything that is not in the list above, such as an HTTP session,
+  before raising.
+- Settings and files are kept. Create tables so that a second attempt works,
+  with `CREATE TABLE IF NOT EXISTS` for example.
+
+Bots before API 2.3 undid nothing. Calling `ctx._unregister()` yourself and
+raising again was the way around that; it still works, and is no longer needed.
 
 `self.bot`, `self.settings` and `self.log` are shortcuts to the matching
 attributes on `self.ctx`.
@@ -217,7 +242,7 @@ Your namespaced settings store: `get`, `set`, `all`. Only declared keys.
 ### `ctx.db`
 
 This plugin's own SQLite database, opened lazily and closed on unload. Nothing
-is shared with another plugin.
+is shared with another plugin or another bot.
 
 ### `ctx.ai`
 
@@ -259,14 +284,41 @@ self.ctx.add_endpoint("GET", "/items", self.list_items)
 
 ### `ctx.data_dir` · `ctx.savedata_dir`
 
-`data_dir` is a private folder for your files, created on first use.
-`savedata_dir` is the bot's shared folder — only for data you deliberately share
-with the dashboard.
+`data_dir` is a private folder for your files, created on first use. Each bot
+running your plugin has its own.
+`savedata_dir` is the folder all of this bot's plugins share — only for data you
+deliberately share with the dashboard. The main bot's also contains the other
+bots' folders, under `bots/`, so do not walk it.
+
+### `ctx.has_plugin(plugin_id)`
+
+Whether this bot uses another plugin. True from the first time it is turned on
+for this bot until it is uninstalled, so also while it is reloading or switched
+off. Since API 2.3.
+
+```python
+if self.ctx.has_plugin("verifier"):
+    ...  # leave unverified members alone
+```
 
 ### `ctx.bot` · `ctx.log` · `ctx.manifest`
 
 The `commands.Bot` instance, a logger named `plugin.<id>` that writes to the
 dashboard's live log, and your own parsed manifest.
+
+## Several bots
+
+One install can run several bots. Each is a process of its own that loads its own
+copy of your plugin, with its own settings, `ctx.db`, `ctx.data_dir` and
+sidecars. A plugin that keeps everything in those needs no changes. Three things
+do mix bots up:
+
+- **Paths of your own.** `savedata/...`, or a file next to your code, is the same
+  file for every bot. Use `ctx.data_dir`.
+- **`bot.plugins.manifests`.** Plugin files are installed once for all bots, so it
+  also lists plugins that only another bot uses. Ask `ctx.has_plugin()` instead.
+- **Data you keep elsewhere**, in an online service for example. Include the
+  bot's id in the key: `ctx.bot.user.id`, which is known once it has connected.
 
 ## Pages
 

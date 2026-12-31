@@ -14,7 +14,11 @@ from pathlib import Path
 
 # Version of the plugin API this bot implements. A plugin declares the API
 # version it was written against; see is_api_compatible() for the rule.
-CURRENT_API_VERSION = "2.1"
+CURRENT_API_VERSION = "2.3"
+
+# Upstream Doppler gave 2.2 to an economy API that this bot does not have, so the
+# number is skipped here and a plugin asking for it is refused.
+UNSUPPORTED_API_VERSIONS = {(2, 2)}
 
 MANIFEST_FILENAME = "plugin.json"
 
@@ -141,6 +145,8 @@ def is_api_compatible(api_version: str) -> bool:
         want_major, want_minor = (int(p) for p in api_version.split(".")[:2])
         have_major, have_minor = (int(p) for p in CURRENT_API_VERSION.split(".")[:2])
     except (ValueError, TypeError):
+        return False
+    if (want_major, want_minor) in UNSUPPORTED_API_VERSIONS:
         return False
     return want_major == have_major and want_minor <= have_minor
 
@@ -308,7 +314,7 @@ def parse_manifest(data: dict, path: Path | None = None) -> PluginManifest:
     if not is_api_compatible(api_version):
         raise PluginManifestError(
             f"Plugin {plugin_id!r} targets plugin API {api_version}, "
-            f"but this bot implements {CURRENT_API_VERSION}."
+            f"which this bot does not support (it implements {CURRENT_API_VERSION})."
         )
 
     requirements = data.get("requirements", [])
