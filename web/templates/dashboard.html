@@ -13,7 +13,8 @@
     <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 
-<body data-bot-id="{{ bot_id }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
+{% set is_owner = role == 'owner' %}
+<body data-bot-id="{{ bot_id }}" data-role="{{ role }}" class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">
 
     {% macro avatar(url, name, colour) %}
     {% if url %}
@@ -66,8 +67,8 @@
 
         <nav>
             {{ nav_link('stats', t.tabs.stats) }}
-            {{ nav_link('plugins', t.tabs.plugins) }}
-            {{ nav_link('settings', t.tabs.settings) }}
+            {% if role != 'moderator' %}{{ nav_link('plugins', t.tabs.plugins) }}{% endif %}
+            {% if is_owner %}{{ nav_link('settings', t.tabs.settings) }}{% endif %}
             <!-- Plugin pages, grouped by author; see PLUGIN PAGES in script.js. -->
             <div id="pluginNav"></div>
         </nav>
@@ -138,6 +139,7 @@
                 </div>
             </div>
 
+            {% if is_owner %}
             <!-- Live logs -->
             <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg">
                 <div class="flex items-center justify-between mb-2">
@@ -156,9 +158,11 @@
                     class="bg-[#1e1f22] border border-[#3f4147] rounded p-3 h-[60vh] lg:h-96 overflow-y-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
                 </div>
             </div>
+            {% endif %}
         </div>
 
         <!-- 3. TAB: SETTINGS -->
+        {% if role != 'moderator' %}
         <div id="tab-plugins" class="tab-content hidden space-y-6">
 
             <div
@@ -176,6 +180,7 @@
                     </p>
                 </div>
 
+                {% if is_owner %}
                 <div class="seg shrink-0">
                     <button type="button" onclick="switchPluginView('installed')" id="plgview-btn-installed" class="seg-btn" aria-pressed="true">
                         {{ t.plugins.view_installed }}
@@ -187,8 +192,10 @@
                         {{ t.plugins.view_sources }}
                     </button>
                 </div>
+                {% endif %}
             </div>
 
+            {% if is_owner %}
             <!-- BROWSE: plugins offered by the configured sources -->
             <div id="pluginBrowse" class="plugin-view hidden space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -225,20 +232,27 @@
                 </div>
             </div>
 
+            {% endif %}
+
             <!-- INSTALLED -->
             <div id="pluginInstalled" class="plugin-view space-y-4">
+                {% if is_owner %}
                 <div class="flex items-center justify-end">
                     <button type="button" onclick="rescanPlugins(this)"
                         class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs shrink-0">
                         {{ t.plugins.rescan }}
                     </button>
                 </div>
+                {% endif %}
                 <div id="pluginsList" class="space-y-4">
                     <p class="text-xs text-gray-400">{{ t.plugins.loading }}</p>
                 </div>
             </div>
         </div>
 
+        {% endif %}
+
+        {% if is_owner %}
         <div id="tab-settings" class="tab-content hidden space-y-6">
 
             <!-- Category Selector Header -->
@@ -550,6 +564,7 @@
             </form>
 
         </div>
+        {% endif %}
 
     </main>
 
@@ -557,7 +572,7 @@
 
     <script src="{{ static_url('feedback.js') }}"></script>
     <script src="{{ static_url('common.js') }}"></script>
-    <script src="{{ static_url('profile.js') }}"></script>
+    {% if is_owner %}<script src="{{ static_url('profile.js') }}"></script>{% endif %}
     <script src="{{ static_url('script.js') }}"></script>
     <script src="{{ static_url('servers.js') }}"></script>
 </body>

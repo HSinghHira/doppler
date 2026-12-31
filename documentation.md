@@ -274,6 +274,10 @@ Removed automatically when the plugin unloads.
 On a bot added from the home page the address starts with `/bots/<bot id>`.
 `add_endpoint` returns the right one, and `doppler.call` in a plugin page uses it.
 
+Everyone who may open your page can call all of your endpoints: owners, managers,
+and the moderators an owner chose it for. Do not return keys or passwords from
+one; say whether they are set instead.
+
 ```python
 async def list_items(self, request):
     return {"items": [...]}

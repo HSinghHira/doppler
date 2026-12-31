@@ -8,6 +8,12 @@ much less often than the bot around it.
 
 ### Added
 
+- Staff accounts. Anyone can sign in with Discord and ask for access; an owner
+  approves them on the new Staff page and makes them a moderator, who only opens
+  chosen plugin pages, or a manager, who also changes plugin settings. Neither can
+  see tokens or the log, or install plugins. The main server's owner and
+  administrators keep full access and have nothing to set up. Update the bot and
+  the dashboard together, as `make update` does.
 - A bot's name, picture, banner and description can be changed under **Settings →
   Profile**, with a preview. Discord limits how often a name can change; that is
   shown next to the name, and the other changes are still saved.
@@ -37,6 +43,8 @@ much less often than the bot around it.
 
 ### Changed
 
+- Someone who stops being an administrator of the main server loses access within a
+  minute. Before, they kept it until they logged out.
 - Navigation moved from the top bar to a sidebar on the left. Plugin pages are in
   collapsible groups named after their author, such as "Hira's Plugins". Each tab
   has its own address, so a reload stays on it and the back button works.

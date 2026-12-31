@@ -13,6 +13,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Requirements](#requirements)
 - [Quick start (Docker)](#quick-start-docker)
 - [Running several bots](#running-several-bots)
+- [Staff](#staff)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
 - [Writing a plugin](documentation.md) — the API reference
@@ -45,9 +46,10 @@ source out of the box.
 - 🩺 **Diagnostics report** — one file with versions, plugin state, sidecar
   containers and the current log, for attaching to a bug report. Secret values
   are replaced with their length.
-- 🔐 **Dashboard login** — behind "Login with Discord"; only the home server's
-  owner or an Administrator gets in. Set up during first run rather than being
-  optional, so a fresh install is never briefly open.
+- 🔐 **Dashboard login** — with a Discord account. The home server's owner and
+  Administrators have full access; others can sign up and get in once approved,
+  with a role that limits them. See [Staff](#staff). Set up during first run
+  rather than being optional, so a fresh install is never briefly open.
 - 🤖 **AI provider** — the provider, its API key and the model are the bot's
   settings, shared by every plugin that uses a model. The key is held by the
   broker, outside the process plugins run in.
@@ -212,7 +214,7 @@ This bounds the damage; it does not make untrusted plugins safe. A plugin's
 Python still runs inside the bot's process. What it buys is that "this plugin
 needs a container" no longer means "this plugin gets root on the host".
 
-**One server, unless you allow more.** The first server a bot joins becomes its main server (stored as `home_guild_id` under Settings → Main), and it leaves any other. To use it in several, turn on **Settings → Servers → Allow several servers**. A menu then selects the server, and each has its own plugin switches and settings. Plugins start turned off in a new server, and only those made for it can be turned on outside the main one. Dashboard logins are only ever checked against the main server.
+**One server, unless you allow more.** The first server a bot joins becomes its main server (stored as `home_guild_id` under Settings → Main), and it leaves any other. To use it in several, turn on **Settings → Servers → Allow several servers**. A menu then selects the server, and each has its own plugin switches and settings. Plugins start turned off in a new server, and only those made for it can be turned on outside the main one. Full access to the dashboard is only ever checked against the main server; see [Staff](#staff).
 
 ## Requirements
 
@@ -270,9 +272,9 @@ as the first: **Server Members** and **Message Content**.
 | **Separate for each bot** | Home server, which plugins are on and their settings, plugin data, sidecar containers, log |
 | **Shared by all of them** | Installed plugin files, plugin sources and their trust, the AI provider and its key, dashboard login |
 
-- The bot from first-run setup is the **main bot**. Login is checked against its
-  server, so whoever may open the dashboard manages every bot, and the main bot
-  cannot be stopped or removed.
+- The bot from first-run setup is the **main bot**. Its server decides who has
+  full access to the dashboard, and so to every bot, and it cannot be stopped or
+  removed. [Staff](#staff) only see the bots chosen for them.
 - A plugin is installed once for everyone, but turned on only for the bot you
   installed it from. Uninstalling it removes it from all of them.
 - Two bots running the music plugin each start their own Lavalink, with its own
@@ -282,6 +284,31 @@ as the first: **Server Members** and **Message Content**.
 - Every bot is a separate process in the same container. That keeps them from
   affecting each other by accident, but a plugin running in one can read the
   others' data, tokens included.
+
+## Staff
+
+Others can use the dashboard without being an administrator of your server. They
+sign in with Discord, choose **Ask for access**, and can do nothing until an owner
+approves them under **Staff** on the home page, with a role and the bots it is for.
+
+| | Moderator | Manager | Owner |
+| --- | --- | --- | --- |
+| Status page | ✓ | ✓ | ✓ |
+| Plugin pages, such as tickets | the chosen ones | all | all |
+| Turn plugins on and off, change their settings | | ✓ | ✓ |
+| Keys and passwords in plugin settings | | | ✓ |
+| Install plugins, bot settings, tokens, AI keys, log, backups | | | ✓ |
+| Add bots, approve staff | | | ✓ |
+
+- **Owners** are the owner and the Administrators of the main bot's main server.
+  That comes from Discord, is checked again every minute, and is not on the list.
+- A role covers every server a bot is in.
+- A plugin's own page shows whatever the plugin put on it, its settings included,
+  to everyone who may open it. Choose a moderator's pages with that in mind.
+- Changing or removing someone takes effect right away. Someone declined cannot
+  ask again until you allow it, and **Let people ask for access** turns sign-up
+  off altogether.
+- The list is in `savedata/staff.json` and not part of a backup.
 
 ## Backup and restore
 
@@ -293,8 +320,9 @@ Each bot has a **Backup** section under Settings.
   file is encrypted with a password you choose. There is no way to open it
   without that password.
 - Not in the file: the Discord bot token, the client secret, the AI provider
-  keys, which servers the bot may stay in, and the plugins' code. A plugin that
-  is missing after a restore finds its data again once it is installed.
+  keys, the staff list, which servers the bot may stay in, and the plugins'
+  code. A plugin that is missing after a restore finds its data again once it is
+  installed.
 - Restoring replaces everything a backup covers and restarts the bot. What was
   there before is kept until the next restore, so the last one can be undone.
   That copy takes up disk space, in `savedata/restore/`.

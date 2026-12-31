@@ -20,6 +20,53 @@
         "invite_hint": "The first server it joins becomes its main server. It leaves any other, unless you allow several in its settings.",
         "invite": "Invite to a server"
     },
+    "access": {
+        "title": "Access",
+        "login": "Sign in with your Discord account.",
+        "signup": "New here? This signs you up as well. You can then ask the owner for access.",
+        "redirect_help": "Setting this up, or does Discord say \"Invalid OAuth2 redirect_uri\"?",
+        "signed_in_as": "Signed in as",
+        "ask": "Ask for access",
+        "check": "Check again",
+        "other": "Use another account",
+        "new": {
+            "title": "You don't have access yet",
+            "text": "Ask for it here. The owner sees your Discord name and picture, and decides what you can do."
+        },
+        "pending": {
+            "title": "Waiting for the owner",
+            "text": "Your request was sent. This page lets you in by itself once it is approved."
+        },
+        "declined": {
+            "title": "You don't have access",
+            "text": "The owner declined your request. Contact them if you think that is a mistake."
+        },
+        "closed": {
+            "title": "You don't have access",
+            "text": "Sign-up is closed. Ask the owner to open it if you should have access."
+        }
+    },
+    "staff": {
+        "title": "Staff",
+        "description": "Who else can use this dashboard, and what they can do. The owner and administrators of the main bot's main server always have full access, so they are not listed here.",
+        "open": "Let people ask for access",
+        "open_hint": "Anyone who signs in with Discord can then ask. They can do nothing until you approve them.",
+        "loading": "Loading staff...",
+        "role": "Role",
+        "roles": {
+            "moderator": {
+                "name": "Moderator",
+                "text": "Opens the plugin pages you choose, such as tickets. Nothing else can be changed."
+            },
+            "manager": {
+                "name": "Manager",
+                "text": "Opens every plugin page, turns plugins on and off, and changes their settings. Cannot install plugins, or see tokens, keys or the log."
+            }
+        },
+        "plugins": "Plugin pages",
+        "plugins_hint": "They can use everything on these pages, including any settings there.",
+        "bots": "Bots"
+    },
     "nav": {
         "menu": "Menu",
         "open": "Open the menu",

@@ -1,6 +1,10 @@
 // Which bot this dashboard is for. Every request below is scoped to it.
 const BOT_BASE = `/bots/${document.body.dataset.botId}`;
 
+// What the signed-in person may do: 'owner', 'manager' or 'moderator'. The server
+// checks every request; this only decides what is worth showing.
+const IS_OWNER = document.body.dataset.role === 'owner';
+
 // ---------------------------------------------------------------------
 
 // Save settings via API
@@ -177,7 +181,7 @@ function connectLogsWebSocket() {
 document.addEventListener('DOMContentLoaded', () => {
     initNav();
     openTabFromAddress();
-    loadSystemSettings();
+    if (IS_OWNER) loadSystemSettings();
     initStats();
     connectLogsWebSocket();
     serversReady = loadServers();
@@ -656,7 +660,9 @@ function renderPluginCard(plugin) {
         : '<span class="w-2"></span>';
 
     // A plugin with nothing to configure shouldn't look clickable.
-    const hint = plugin.running && !fields && !elsewhere
+    const hint = plugin.secrets_withheld
+        ? '<span class="text-[10px] text-gray-400">· keys and passwords are only shown to an owner</span>'
+        : plugin.running && !fields && !elsewhere
         ? '<span class="text-[10px] text-gray-600">· no settings</span>'
         : '';
 
@@ -702,13 +708,13 @@ function renderPluginCard(plugin) {
             <!-- The controls sit inside the clickable header, so their clicks
                  must not also open or close the card. -->
             <div class="flex items-center justify-end gap-3 shrink-0" onclick="event.stopPropagation()">
-                ${plugin.installed_from !== 'local' && !elsewhere ? `
+                ${IS_OWNER && plugin.installed_from !== 'local' && !elsewhere ? `
                 <button type="button" onclick="uninstallPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="uninstall"
                     title="Remove this plugin's files" aria-label="Uninstall ${escapeHtml(plugin.name)}"
                     class="bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white px-3 py-1.5 rounded transition text-xs font-semibold">
                     🗑
                 </button>` : ''}
-                ${elsewhere ? '' : `<button type="button" onclick="reloadPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="reload" title="Reload this plugin's code without restarting the bot"
+                ${elsewhere || !IS_OWNER ? '' : `<button type="button" onclick="reloadPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="reload" title="Reload this plugin's code without restarting the bot"
                     class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
                     ♻️ Reload
                 </button>`}
@@ -762,7 +768,7 @@ async function changePlugin(action, body) {
         return await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
     } finally {
         // The catalogue and the installed list both show it; redraw the open one.
-        const browsing = !$('pluginBrowse').classList.contains('hidden');
+        const browsing = IS_OWNER && !$('pluginBrowse').classList.contains('hidden');
         await Promise.all([browsing ? loadCatalog() : loadPlugins(), loadPluginPages()]);
     }
 }
@@ -1564,7 +1570,7 @@ async function openPluginPage(tabName) {
     if (!pane || pane.dataset.loaded) return;
     if (pane.dataset.why) {
         paneMessage(pane, pane.dataset.why === 'off'
-            ? `<p>${escapeHtml(pane.dataset.title)} is off in ${escapeHtml(selectedServerName())}. Turn it on under <a href="#plugins" class="text-indigo-400 hover:underline">Plugins</a>.</p>`
+            ? `<p>${escapeHtml(pane.dataset.title)} is off in ${escapeHtml(selectedServerName())}. ${document.body.dataset.role === 'moderator' ? 'Someone who manages the plugins can turn it on.' : 'Turn it on under <a href="#plugins" class="text-indigo-400 hover:underline">Plugins</a>.'}</p>`
             : `<p>${escapeHtml(pane.dataset.title)} only works in the main server. Select that one in the menu to open it.</p>`);
         return;
     }

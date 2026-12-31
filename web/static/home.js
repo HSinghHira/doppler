@@ -18,6 +18,8 @@ const STATUS = {
 
 const SMALL_BUTTON = 'text-xs font-semibold text-gray-400 hover:text-white hover:bg-[#35373c] rounded px-2 py-1.5 transition';
 
+const IS_OWNER = document.body.dataset.role === 'owner';
+
 let bots = [];
 let lastRendered = '';
 
@@ -37,7 +39,7 @@ function renderCard(bot) {
         : `<div aria-hidden="true" class="w-12 h-12 rounded-full bg-indigo-600 shrink-0 flex items-center justify-center font-bold text-white text-lg">${escapeHtml((bot.name || '?')[0].toUpperCase())}</div>`;
 
     // Logging in depends on the main bot, so it can be neither stopped nor removed.
-    const controls = bot.is_main
+    const controls = !IS_OWNER ? '<span></span>' : bot.is_main
         ? '<span class="text-xs text-gray-400" title="Dashboard logins are checked against this bot\'s server">Main bot</span>'
         : `<div class="flex gap-1">
                ${bot.status === 'stopped'
@@ -75,9 +77,18 @@ function renderCard(bot) {
     </article>`;
 }
 
+// How many people have signed up and wait for an answer, on the link to them.
+function showWaiting(count) {
+    if (!IS_OWNER) return;
+    $('staffWaiting').textContent = count ? `${count} waiting` : '';
+    $('staffWaiting').hidden = !count;
+}
+
 async function refresh() {
     try {
-        bots = (await api('GET', '/api/bots')).bots;
+        const answer = await api('GET', '/api/bots');
+        bots = answer.bots;
+        showWaiting(answer.waiting);
         showError('');
     } catch (e) {
         showError(e.message);
@@ -85,7 +96,8 @@ async function refresh() {
     }
 
     // Redrawing only on a change keeps the keyboard focus where it was.
-    const html = bots.map(renderCard).join('');
+    const html = bots.map(renderCard).join('')
+        || '<p class="text-sm text-gray-400">None of the bots you had access to is here any more. Ask the owner.</p>';
     if (html !== lastRendered) {
         $('botGrid').innerHTML = html;
         lastRendered = html;
@@ -126,7 +138,7 @@ function setAddError(message) {
     $('addError').classList.toggle('hidden', !message);
 }
 
-$('openAdd').addEventListener('click', () => {
+if (IS_OWNER) $('openAdd').addEventListener('click', () => {
     $('addForm').reset();
     setAddError('');
     $('addForm').classList.remove('hidden');

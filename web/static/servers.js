@@ -36,13 +36,13 @@ async function loadServers() {
     } catch (e) {
         serversRetry = setTimeout(loadServers, 5000);
         const list = $('serversList');
-        if (!botServers.length) list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
+        if (list && !botServers.length) list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
         return;
     }
 
     botServers = data.servers;
     renderServerPicker(data);
-    renderServerList(data);
+    if (IS_OWNER) renderServerList(data);
 
     // The one chosen last time, unless the bot has left it.
     const wanted = firstLoad ? storedGuild() : selectedGuild;
@@ -67,9 +67,11 @@ function selectGuild(guild) {
     // Everything on screen is about the other server. It goes at once, so that
     // nothing of it can be saved under the new one's name.
     guildOptions = null;
-    $('pluginsList').innerHTML = '<p class="text-xs text-gray-400" role="status">Loading plugins...</p>';
+    if ($('pluginsList')) {
+        $('pluginsList').innerHTML = '<p class="text-xs text-gray-400" role="status">Loading plugins...</p>';
+        if (!$('tab-plugins').classList.contains('hidden')) loadPlugins();
+    }
     resetPluginPages();
-    if (!$('tab-plugins').classList.contains('hidden')) loadPlugins();
     loadPluginPages();
 }
 
@@ -147,5 +149,5 @@ async function leaveServer(guild, button) {
 
 // Back from Discord's invite page, the new server should be in the list.
 document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && $('allowSeveral').checked) loadServers();
+    if (!document.hidden && IS_OWNER && $('allowSeveral').checked) loadServers();
 });
