@@ -24,6 +24,7 @@ go looking. Treat installing a third-party plugin as running third-party code.
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -48,6 +49,7 @@ from dopplerbot.database import (
     set_settings,
 )
 from dopplerbot.plugins import endpoints as plugin_endpoints
+from dopplerbot.plugins import images
 from dopplerbot.plugins import trust
 from dopplerbot.plugins.db import PluginDatabase
 from dopplerbot.plugins.manifest import PluginManifest, ServiceSpec, sidecar_name
@@ -81,6 +83,17 @@ class SettingType(str, Enum):
     CHANNEL = "channel"    # Discord channel id (text or voice)
     CATEGORY = "category"  # Discord category id
     ROLE = "role"          # Discord role id
+    # Since API 2.6
+    CHANNELS = "channels"      # several of them, as a list of ids
+    CATEGORIES = "categories"
+    ROLES = "roles"
+    COLOR = "color"            # "#rrggbb"
+    IMAGE = "image"            # an uploaded picture, as the path of its file
+
+
+ID_LIST_TYPES = (SettingType.CHANNELS, SettingType.CATEGORIES, SettingType.ROLES)
+
+_COLOR_PATTERN = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 
 class PluginSettingError(Exception):
@@ -109,6 +122,8 @@ class PluginSetting:
     # One value for the whole bot, even if the plugin has settings per server:
     # an API key, or the password of a sidecar that all servers use.
     shared: bool = False
+    # Fields with the same section are shown together under it as a heading.
+    section: str = ""
 
     def __post_init__(self):
         if not _KEY_PATTERN.match(self.key):
@@ -120,6 +135,9 @@ class PluginSetting:
             raise PluginSettingError(f"Setting {self.key!r} is a select but declares no choices.")
         if self.type is SettingType.SLIDER and (self.min is None or self.max is None):
             raise PluginSettingError(f"Setting {self.key!r} is a slider but declares no min/max.")
+        if self.type is SettingType.IMAGE and self.default:
+            raise PluginSettingError(f"Setting {self.key!r} is an image, which cannot have a default.")
+        self.stored_default  # raises if it does not fit the type
 
     def coerce(self, raw: str) -> Any:
         """Turn the stored string into the Python type this setting describes."""
@@ -135,7 +153,42 @@ class PluginSetting:
                 return float(raw)
             except (TypeError, ValueError):
                 return float(self.default or 0)
+        if self.type in ID_LIST_TYPES:
+            return _read_ids(raw)
+        if self.type is SettingType.COLOR:
+            match = _COLOR_PATTERN.match(str(raw or "").strip())
+            return f"#{match[1].lower()}" if match else self.stored_default
+        if self.type is SettingType.IMAGE:
+            return images.find(raw)
         return "" if raw is None else str(raw)
+
+    @property
+    def stored_default(self) -> str:
+        return self.to_stored(self.default)
+
+    def to_stored(self, value: Any) -> str:
+        """The text to store for a value, which must fit the newer types.
+
+        The types from before API 2.6 take anything, as they always did. An
+        image is not text: ScopedSettings saves it and stores where it is.
+        """
+        if self.type in ID_LIST_TYPES:
+            try:
+                if isinstance(value, str):
+                    value = json.loads(value or "[]")
+                if isinstance(value, int):
+                    value = [value]
+                ids = dict.fromkeys(int(getattr(item, "id", item)) for item in value or ())
+            except (TypeError, ValueError):
+                raise PluginSettingError(f"{self.key!r} takes a list of ids.") from None
+            return json.dumps([str(i) for i in ids if i])
+        if self.type is SettingType.COLOR:
+            text = str(value or "").strip()
+            match = _COLOR_PATTERN.match(text)
+            if text and not match:
+                raise PluginSettingError(f"{text!r} is not a colour. Use a hex code such as #5865f2.")
+            return f"#{match[1].lower()}" if match else ""
+        return self.serialize(value)
 
     @staticmethod
     def serialize(value: Any) -> str:
@@ -149,7 +202,7 @@ class PluginSetting:
         return {
             "key": self.key,
             "type": self.type.value,
-            "default": self.serialize(self.default),
+            "default": self.stored_default,
             "label": self.label or self.key.replace("_", " ").title(),
             "description": self.description,
             "choices": [{"value": v, "label": l} for v, l in self.choices],
@@ -158,7 +211,18 @@ class PluginSetting:
             "step": self.step,
             "hidden": self.hidden,
             "shared": self.shared,
+            "section": self.section,
         }
+
+
+def _read_ids(raw: Any) -> list[int]:
+    """Ids from their stored form. A single id is a list of one, so a plugin can
+    turn a ROLE setting into ROLES and keep what was chosen."""
+    try:
+        found = json.loads(raw) if isinstance(raw, str) else raw
+        return [i for i in map(int, found if isinstance(found, list) else [found]) if i]
+    except (TypeError, ValueError):
+        return []
 
 
 class ScopedSettings:
@@ -188,6 +252,15 @@ class ScopedSettings:
     def schema(self) -> list[PluginSetting]:
         return list(self._schema.values())
 
+    async def _stored(self, setting: PluginSetting, value: Any, guild_id: int | None = None) -> str:
+        if setting.type is not SettingType.IMAGE:
+            return setting.to_stored(value)
+        owner = setting.key if guild_id is None else f"{setting.key}-{guild_id}"
+        try:
+            return await asyncio.to_thread(images.save, self._namespace, owner, value)
+        except images.ImageError as e:
+            raise PluginSettingError(str(e)) from None
+
     async def seed_defaults(self):
         """Insert declared settings that aren't in the database yet.
 
@@ -197,25 +270,25 @@ class ScopedSettings:
         existing = await get_settings_by_category(self._namespace)
         for setting in self._schema.values():
             if setting.key not in existing:
-                await set_settings(setting.key, PluginSetting.serialize(setting.default), self._namespace)
+                await set_settings(setting.key, setting.stored_default, self._namespace)
 
     async def get(self, key: str) -> Any:
         """Read one setting, already coerced to its declared type."""
         setting = self._field(key)
         raw = await get_settings(key, None, category=self._namespace)
         if raw is None:
-            return setting.coerce(PluginSetting.serialize(setting.default))
+            return setting.coerce(setting.stored_default)
         return setting.coerce(raw)
 
     async def set(self, key: str, value: Any):
         setting = self._field(key)
-        await set_settings(key, PluginSetting.serialize(value), self._namespace)
+        await set_settings(key, await self._stored(setting, value), self._namespace)
 
     async def all(self) -> dict[str, Any]:
         """Every declared setting, coerced. Missing rows fall back to defaults."""
         raw = await get_settings_by_category(self._namespace)
         return {
-            key: setting.coerce(raw.get(key, PluginSetting.serialize(setting.default)))
+            key: setting.coerce(raw.get(key, setting.stored_default))
             for key, setting in self._schema.items()
         }
 
@@ -258,7 +331,7 @@ class GuildSettings:
         if self._is_base(setting):
             return await self._base.get(key)
         stored = await get_guild_settings(self._guild_id, self._base._namespace)
-        return setting.coerce(stored.get(key, PluginSetting.serialize(setting.default)))
+        return setting.coerce(stored.get(key, setting.stored_default))
 
     async def set(self, key: str, value: Any):
         setting = self._base._field(key)
@@ -266,7 +339,8 @@ class GuildSettings:
             await self._base.set(key, value)
         else:
             await set_guild_setting(
-                self._guild_id, key, PluginSetting.serialize(value), self._base._namespace
+                self._guild_id, key, await self._base._stored(setting, value, self._guild_id),
+                self._base._namespace,
             )
 
     async def all(self) -> dict[str, Any]:
@@ -277,7 +351,7 @@ class GuildSettings:
         stored = await get_guild_settings(self._guild_id, self._base._namespace)
         return {
             setting.key: values[setting.key] if setting.shared
-            else setting.coerce(stored.get(setting.key, PluginSetting.serialize(setting.default)))
+            else setting.coerce(stored.get(setting.key, setting.stored_default))
             for setting in self._base.schema
         }
 
@@ -483,6 +557,15 @@ class PluginContext:
         and buttons that are not registered with ``add_view``.
         """
         return self.bot.plugins.is_active(self.id, int(getattr(guild, "id", guild)))
+
+    @property
+    def can_see_presence(self) -> bool:
+        """Whether members' online status and activity are known.
+
+        Off unless the operator switched it on. While it is off every member looks
+        offline and without activities, and on_presence_update is never called.
+        """
+        return self.bot.intents.presences
 
     @property
     def guilds(self) -> list[discord.Guild]:

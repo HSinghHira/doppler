@@ -35,6 +35,7 @@ from dopplerbot import backup, history, instances, staff
 from dopplerbot.database import close_db, get_settings, get_settings_by_category, set_settings
 from dopplerbot.instances import MAIN_BOT, MAIN_BOT_ID, BotInstance
 from dopplerbot.plugins.api import GUILD_HEADER
+from dopplerbot.plugins.images import MAX_BODY_BYTES
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, PluginManifest, PluginManifestError, load_manifest
 from dopplerbot.staff import FULL_ACCESS, MANAGER, MODERATOR, OWNER, USER_HEADER, Access, DashboardUser
 from dopplerbot import logs as bot_logs
@@ -1346,6 +1347,8 @@ def _settings_changes(schema: list[dict], before: dict, values: dict) -> list[st
     def show(field: dict, value) -> str:
         if field["type"] == "bool":
             return "on" if str(value).lower() in ("true", "1", "yes", "on") else "off"
+        if field["type"] == "color":
+            return str(value).lower() or "default"
         if field["type"] == "select":
             return next((c["label"] for c in field["choices"] if c["value"] == str(value)), str(value))
         if field["type"] in ("int", "float", "slider"):
@@ -1362,7 +1365,7 @@ def _settings_changes(schema: list[dict], before: dict, values: dict) -> list[st
             continue
         old, new = show(field, before.get(key, "")), show(field, "" if values[key] is None else values[key])
         if old != new:
-            shown = field["type"] in ("bool", "select", "int", "float", "slider")
+            shown = field["type"] in ("bool", "select", "int", "float", "slider", "color")
             lines.append(f"{field.get('label') or key}: {old} → {new}" if shown else field.get("label") or key)
     return lines
 
@@ -1453,6 +1456,22 @@ async def save_plugin_settings(bot: CurrentBot, payload: PluginSettingsPayload, 
         record(f"Changed the settings of {_plugin_name(payload.plugin)}{await _in_server(bot, payload.guild)}",
                changes, bot=bot)
     return JSONResponse(answer)
+
+
+@bot_router.get("/api/plugins/image/{plugin_id}/{key}")
+@allows(MANAGER)
+async def setting_image(bot: CurrentBot, plugin_id: str, key: str, guild: str = ""):
+    """The picture in an image setting, for the preview in its form."""
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"{bot_api(bot)}/internal/plugins/image",
+                                        params={"plugin": plugin_id, "key": key, "guild": guild}, timeout=15.0)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Bot is not reachable: {e}") from e
+    if response.status_code != 200:
+        raise HTTPException(status_code=404, detail="No such image.")
+    return Response(content=response.content, media_type=response.headers.get("content-type"),
+                    headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"})
 
 
 class SourcePayload(BaseModel):
@@ -1574,6 +1593,26 @@ async def leave_server(bot: CurrentBot, payload: LeaveServerPayload, record: Rec
     return JSONResponse(answer)
 
 
+class PresencePayload(BaseModel):
+    enabled: bool
+
+
+@bot_router.get("/api/presence")
+async def get_presence(bot: CurrentBot):
+    data = await _call_bot(bot, "GET", "/internal/presence")
+    client_id = await get_discord_client_id() if bot.is_main else bot.id
+    page = f"{DISCORD_DEVELOPER_PORTAL_URL}/{client_id}/bot" if client_id else DISCORD_DEVELOPER_PORTAL_URL
+    return JSONResponse({**data, "portal_url": page})
+
+
+@bot_router.post("/api/presence")
+async def switch_presence(bot: CurrentBot, payload: PresencePayload, record: Record):
+    """Let the bot see members' online status, or not. It restarts for that."""
+    answer = await _call_bot(bot, "POST", "/internal/presence", {"enabled": payload.enabled})
+    record(f"Turned {'on' if payload.enabled else 'off'} members' online status", bot=bot)
+    return JSONResponse(answer)
+
+
 @bot_router.get("/api/plugin-pages")
 @allows(MODERATOR)
 async def list_plugin_pages(bot: CurrentBot, access: CurrentAccess, guild: str = ""):
@@ -1620,6 +1659,16 @@ async def list_plugin_endpoints(bot: CurrentBot):
     return JSONResponse(await _call_bot(bot, "GET", "/internal/plugin-endpoints"))
 
 
+async def _limited_body(request: Request) -> bytes:
+    """The body, refused as soon as it is larger than the bot accepts."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="This is too large to upload. Images can be up to 10 MB.")
+    return bytes(body)
+
+
 # Singular "plugin" on purpose: /api/plugins/* is the plugin management API, and
 # a catch-all there would shadow it.
 @bot_router.api_route("/api/plugin/{plugin_id}/{path:path}",
@@ -1629,10 +1678,11 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
                                record: Record):
     """Forward to a plugin's own endpoint, behind the dashboard's login.
 
-    The body is streamed through untouched so a plugin can accept uploads as
-    well as JSON.
+    The body is passed on untouched so a plugin can accept uploads as well as
+    JSON.
     """
     _check_page_access(access, plugin_id, path)
+    body = await _limited_body(request)
     url = f"{bot_api(bot)}/internal/plugin/{quote(plugin_id, safe='')}/{quote(path)}"
     headers = {
         k: v for k, v in request.headers.items()
@@ -1647,7 +1697,7 @@ async def call_plugin_endpoint(bot: CurrentBot, plugin_id: str, path: str, reque
         async with httpx.AsyncClient() as client:
             response = await client.request(
                 request.method, url,
-                content=await request.body(),
+                content=body,
                 params=dict(request.query_params),
                 headers=headers,
                 timeout=60.0,

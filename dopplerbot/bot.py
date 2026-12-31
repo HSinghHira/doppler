@@ -5,11 +5,14 @@ import json
 import os
 import logging
 import math
+import mimetypes
+import signal
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from discord.ext import commands
 from aiohttp import web
 from dopplerbot import __version__
+from dopplerbot import presence
 from dopplerbot import servers
 from dopplerbot.instances import MAIN_PORT
 from dopplerbot import logs as bot_logs
@@ -18,7 +21,8 @@ from dopplerbot.plugins import PluginRegistry
 from dopplerbot.plugins import endpoints as plugin_endpoints
 from dopplerbot.plugins import public as public_pages
 from dopplerbot.plugins import trust as plugin_trust
-from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE
+from dopplerbot.plugins.api import GUILD_HEADER, OFF_HERE, SettingType
+from dopplerbot.plugins.images import MAX_BODY_BYTES
 from dopplerbot.plugins.manifest import CURRENT_API_VERSION, plugin_id_of
 
 load_dotenv()
@@ -49,6 +53,7 @@ intents.guilds = True
 # Privileged; must also be enabled in the Discord Developer Portal. Required for
 # on_member_join, which Server Protect uses to post the verify prompt.
 intents.members = True
+# The third privileged one, presences, is optional; main() adds it. See presence.py.
 
 # Resolved at startup rather than at import: the token may not exist yet on a
 # fresh install, and the dashboard's first-run setup writes it while this
@@ -236,6 +241,47 @@ async def handle_leave_server(request):
 
 # ---------------------------------------------------------------------
 
+# MEMBERS' ONLINE STATUS
+def restart_soon() -> None:
+    """Stop as if asked to by the supervisor, which then starts the bot again."""
+    # Later, so that the request asking for it still gets its answer.
+    asyncio.get_running_loop().call_later(0.5, signal.raise_signal, signal.SIGINT)
+
+
+async def handle_presence(request):
+    return web.json_response({
+        "status": "ok",
+        "enabled": await presence.is_switched_on(),
+        # Not the same while Discord does not allow it.
+        "active": bot.intents.presences,
+        "ready": bot.is_ready(),
+    })
+
+
+async def handle_switch_presence(request):
+    enabled = bool((await request.json()).get("enabled"))
+    if enabled:
+        allowed = await presence.is_allowed(await resolve_token())
+        if allowed is None:
+            return web.json_response(
+                {"status": "error", "message": "Could not check this with Discord. Try again in a moment."},
+                status=502,
+            )
+        if not allowed:
+            return web.json_response({
+                "status": "error",
+                "message": "Discord does not allow this yet. Turn on Presence Intent on the bot's page in "
+                           "the Developer Portal, save it there, then try again.",
+            }, status=409)
+    await presence.switch(enabled)
+    restarting = enabled != bot.intents.presences
+    if restarting:
+        logging.info("Restarting to switch online status %s.", "on" if enabled else "off")
+        restart_soon()
+    return web.json_response({"status": "ok", "restarting": restarting})
+
+# ---------------------------------------------------------------------
+
 # DASHBOARD LOGIN AUTHORIZATION
 # Called by the web dashboard after a Discord OAuth login, to decide whether
 # the authenticated account may enter the panel: the home guild's owner, or
@@ -325,6 +371,23 @@ async def handle_reload_plugin(request):
     return web.json_response({"status": "ok"})
 
 
+async def handle_setting_image(request):
+    """The picture in one image setting, for the preview in its form."""
+    plugin_id, key = request.query.get("plugin"), request.query.get("key", "")
+    entry = bot.plugins.loaded.get(plugin_id)
+    guild_id = requested_guild(request.query.get("guild"))
+    path = None
+    if entry is not None:
+        settings = entry.context.settings
+        if any(s.key == key and s.type is SettingType.IMAGE and not s.hidden for s in settings.schema):
+            if guild_id is not None and entry.manifest.per_server:
+                settings = settings.for_guild(guild_id)
+            path = await settings.get(key)
+    if path is None:
+        return web.json_response({"status": "error", "message": "No such image"}, status=404)
+    return web.Response(body=path.read_bytes(), content_type=mimetypes.guess_type(path.name)[0] or "image/webp")
+
+
 async def handle_plugin_settings(request):
     """Save a running plugin's settings, validated against its declared schema."""
     data = await request.json()
@@ -342,6 +405,10 @@ async def handle_plugin_settings(request):
         settings = entry.context.settings
         if guild_id is not None:
             settings = settings.for_guild(guild_id)
+        # All of them first, so that one bad value does not leave half saved.
+        for field in entry.context.settings.schema:
+            if field.key in values and field.type is not SettingType.IMAGE:
+                field.to_stored(values[field.key])
         for key, value in values.items():
             await settings.set(key, value)
     except Exception as e:
@@ -615,11 +682,14 @@ async def handle_list_plugin_endpoints(request):
 
 # START INTERNAL API
 async def start_internal_api():
-    app = web.Application()
+    # A picture travels as text inside JSON, which makes it a third larger.
+    app = web.Application(client_max_size=MAX_BODY_BYTES + 1)
     app.router.add_get("/internal/stats", handle_stats)
     app.router.add_get("/internal/servers", handle_servers)
     app.router.add_post("/internal/servers/several", handle_allow_several)
     app.router.add_post("/internal/servers/leave", handle_leave_server)
+    app.router.add_get("/internal/presence", handle_presence)
+    app.router.add_post("/internal/presence", handle_switch_presence)
     app.router.add_post("/internal/check-admin", handle_check_admin)
     app.router.add_get("/internal/plugins", handle_list_plugins)
     app.router.add_post("/internal/plugins/rescan", handle_rescan_plugins)
@@ -627,6 +697,7 @@ async def start_internal_api():
     app.router.add_post("/internal/plugins/reload", handle_reload_plugin)
     app.router.add_post("/internal/plugins/settings", handle_plugin_settings)
     app.router.add_post("/internal/plugins/public", handle_toggle_public_page)
+    app.router.add_get("/internal/plugins/image", handle_setting_image)
     app.router.add_get("/internal/sources", handle_sources)
     app.router.add_post("/internal/sources/add", handle_add_source)
     app.router.add_post("/internal/sources/trust", handle_trust_source)
@@ -890,6 +961,10 @@ async def main():
                 "this container will pick it up on its next restart."
             )
             return
+
+        # The bot keeps this very object, and reads it when it connects. Before the
+        # plugins, so that they can tell in setup().
+        intents.presences = await presence.should_ask_for(token)
 
         async with bot:
             await bot.plugins.load_all()
