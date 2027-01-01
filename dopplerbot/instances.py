@@ -5,18 +5,19 @@ to a process by design, so running a second bot means running a second process
 with a data directory of its own rather than teaching all of that about several
 bots at once. One bot in several servers is a different thing: see servers.py.
 
-The **main** bot is the one from first-run setup. It is not in the registry: it
-always exists, keeps the original paths (``savedata/bot.db``, ``logs/``) and
-port, and is the one dashboard logins are checked against. Every other bot is
-an entry in ``savedata/bots.json``, which the dashboard writes and the
-supervisor in the bot container acts on.
+The **main** bot is the one from first-run setup. It always exists, keeps the
+original paths (``savedata/bot.db``, ``logs/``) and port, and is the one dashboard
+logins are checked against. Every other bot is an entry in
+``savedata/bots.json``, which the dashboard writes and the supervisor in the bot
+container acts on. Of the main bot that file only says whether it is stopped and
+when to restart it.
 """
 
 import json
 import os
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -79,19 +80,23 @@ def dashboard_path(bot_id: str = CURRENT_BOT_ID) -> str:
     return "" if bot_id == MAIN_BOT_ID else f"/bots/{bot_id}"
 
 
-def load_added() -> list[BotInstance]:
-    """Every bot besides the main one.
+def load_all() -> list[BotInstance]:
+    """Every bot, the main one first.
 
-    A missing file means there are none. An unreadable one raises instead: the
-    supervisor would otherwise take a damaged file for "stop everything", and
+    A missing file means there is only that one. An unreadable one raises instead:
+    the supervisor would otherwise take a damaged file for "stop everything", and
     the dashboard would overwrite it with an empty list.
     """
     try:
-        entries = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))["bots"]
+        registry = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+        entries = registry["bots"]
     except FileNotFoundError:
-        return []
+        return [replace(MAIN_BOT)]
 
-    return [
+    main = registry.get("main", {})
+    return [replace(
+        MAIN_BOT, enabled=bool(main.get("enabled", True)), revision=int(main.get("revision", 0))
+    )] + [
         BotInstance(
             id=entry["id"],
             name=str(entry.get("name", "")),
@@ -104,10 +109,6 @@ def load_added() -> list[BotInstance]:
     ]
 
 
-def load_all() -> list[BotInstance]:
-    return [MAIN_BOT, *load_added()]
-
-
 def find(bot_id: str) -> BotInstance | None:
     return next((b for b in load_all() if b.id == bot_id), None)
 
@@ -117,7 +118,11 @@ def _save(bots: list[BotInstance]) -> None:
     # Replaced in one step: the supervisor reads this every second and must
     # never catch it half-written.
     staging = REGISTRY_FILE.with_suffix(".tmp")
-    staging.write_text(json.dumps({"bots": [asdict(b) for b in bots]}, indent=2) + "\n", encoding="utf-8")
+    registry = {
+        "main": next({"enabled": b.enabled, "revision": b.revision} for b in bots if b.is_main),
+        "bots": [asdict(b) for b in bots if not b.is_main],
+    }
+    staging.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
     staging.replace(REGISTRY_FILE)
 
 
@@ -125,7 +130,7 @@ def add(bot_id: str, name: str) -> BotInstance:
     if not is_valid_id(bot_id) or bot_id == MAIN_BOT_ID:
         raise ValueError(f"Invalid bot id {bot_id!r}")
 
-    bots = load_added()
+    bots = load_all()
     if any(b.id == bot_id for b in bots):
         raise ValueError("This bot has already been added.")
 
@@ -140,7 +145,7 @@ def add(bot_id: str, name: str) -> BotInstance:
 
 def update(bot_id: str, *, enabled: bool | None = None, restart: bool = False,
            name: str | None = None) -> BotInstance:
-    bots = load_added()
+    bots = load_all()
     bot = next((b for b in bots if b.id == bot_id), None)
     if bot is None:
         raise KeyError(bot_id)
@@ -157,4 +162,6 @@ def update(bot_id: str, *, enabled: bool | None = None, restart: bool = False,
 
 def remove(bot_id: str) -> None:
     """Forget a bot. Its data directory stays, so adding it back restores it."""
-    _save([b for b in load_added() if b.id != bot_id])
+    if bot_id == MAIN_BOT_ID:
+        raise ValueError("The main bot cannot be removed.")
+    _save([b for b in load_all() if b.id != bot_id])

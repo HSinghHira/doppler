@@ -54,7 +54,7 @@ async function switchPresence(control, enabled) {
     clearTimeout(presenceTimer);
     await DopplerUI.run(control, async () => {
         const answer = await api('POST', BOT_BASE + '/api/presence', { enabled });
-        if (answer.restarting) {
+        if (answer.restart_needed) {
             $('presenceStatus').textContent = 'The bot is restarting...';
             await presenceApplied(enabled);
         }

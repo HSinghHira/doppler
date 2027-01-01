@@ -97,6 +97,10 @@
         "latency": "Latency",
         "cpu": "CPU (host)",
         "ram": "RAM (host)",
+        "power": "Start or stop the bot",
+        "start": "Start",
+        "restart": "Restart",
+        "stop": "Stop",
         "live_logs": "Live logs",
         "connecting": "Connecting..."
     },

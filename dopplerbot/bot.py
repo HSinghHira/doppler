@@ -6,7 +6,7 @@ import os
 import logging
 import math
 import mimetypes
-import signal
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
@@ -244,12 +244,6 @@ async def handle_leave_server(request):
 # ---------------------------------------------------------------------
 
 # MEMBERS' ONLINE STATUS
-def restart_soon() -> None:
-    """Stop as if asked to by the supervisor, which then starts the bot again."""
-    # Later, so that the request asking for it still gets its answer.
-    asyncio.get_running_loop().call_later(0.5, signal.raise_signal, signal.SIGINT)
-
-
 async def handle_presence(request):
     return web.json_response({
         "status": "ok",
@@ -276,11 +270,9 @@ async def handle_switch_presence(request):
                            "the Developer Portal, save it there, then try again.",
             }, status=409)
     await presence.switch(enabled)
-    restarting = enabled != bot.intents.presences
-    if restarting:
-        logging.info("Restarting to switch online status %s.", "on" if enabled else "off")
-        restart_soon()
-    return web.json_response({"status": "ok", "restarting": restarting})
+    # The dashboard then has the supervisor restart this bot. Not done from in
+    # here: a bot that gets stuck while stopping cannot start itself again.
+    return web.json_response({"status": "ok", "restart_needed": enabled != bot.intents.presences})
 
 # ---------------------------------------------------------------------
 
@@ -912,6 +904,27 @@ async def on_guild_join(guild: discord.Guild):
 
 # ---------------------------------------------------------------------
 
+# Seconds a bot that has stopped gets to close what it has open. Less than the
+# supervisor allows when it is the one stopping it.
+EXIT_SECONDS = 5.0
+
+
+def exit_for_certain() -> None:
+    """End this process shortly, also if a plugin does not let go.
+
+    Python waits for every thread and task when it exits. One that a plugin left
+    behind would keep a bot that is already off Discord from ever exiting, and the
+    supervisor only starts it again once it has.
+    """
+    def give_up():
+        logging.error("A plugin kept the bot from closing. Ending it anyway.")
+        os._exit(1)
+
+    timer = threading.Timer(EXIT_SECONDS, give_up)
+    timer.daemon = True
+    timer.start()
+
+
 # MAIN START FUNCTION
 async def main():
     try:
@@ -938,8 +951,11 @@ async def main():
         intents.presences = await presence.should_ask_for(token)
 
         async with bot:
-            await bot.plugins.load_all()
-            await bot.start(token)
+            try:
+                await bot.plugins.load_all()
+                await bot.start(token)
+            finally:
+                exit_for_certain()
 
     finally:
         await close_db()
