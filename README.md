@@ -284,8 +284,8 @@ as the first: **Server Members** and **Message Content**.
 | **Shared by all of them** | Installed plugin files, plugin sources and their trust, the AI provider and its key, dashboard login |
 
 - The bot from first-run setup is the **main bot**. Its server decides who has
-  full access to the dashboard, and so to every bot, and it cannot be stopped or
-  removed. [Staff](#staff) only see the bots chosen for them.
+  full access to the dashboard, and so to every bot, also while it is stopped. It
+  cannot be removed. [Staff](#staff) only see the bots chosen for them.
 - A plugin is installed once for everyone, but turned on only for the bot you
   installed it from. Uninstalling it removes it from all of them.
 - Two bots running the music plugin each start their own Lavalink, with its own

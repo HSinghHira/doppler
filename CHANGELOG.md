@@ -57,6 +57,8 @@ much less often than the bot around it.
   unchanged.
 - Plugin API 2.4: settings per server, for plugins that declare `per_server`. All
   others keep working unchanged, in the main server only.
+- The main bot can be started, stopped and restarted, on the home page and on its
+  Stats page. Owners can still log in while it is stopped.
 - A home page listing every bot, where bots are added, started, stopped,
   restarted and removed. One install can now run several, each with its own
   server, plugin settings, sidecar containers and log. A bot's dashboard is at
@@ -95,6 +97,9 @@ much less often than the bot around it.
 
 ### Fixed
 
+- A bot could stay offline after the online status switch restarted it. If a plugin
+  was still busy, the old process never ended, so no new one was started. A bot that
+  has stopped now ends within seconds, whatever a plugin is doing.
 - Official plugins could not be installed or updated, because they moved to
   omka-1337/doppler-plugins, into folders that the catalogue names in `path`. New
   installs now look there, and `path` works for any source. An existing install keeps

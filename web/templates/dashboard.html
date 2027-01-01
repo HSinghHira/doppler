@@ -97,6 +97,15 @@
         <!-- 0. TAB: STATS (default) -->
         <div id="tab-stats" class="tab-content space-y-6">
 
+            {% if is_owner %}
+            <div id="botPower" role="group" aria-label="{{ t.stats.power }}" class="flex flex-wrap gap-2">
+                {% for act in ('start', 'restart', 'stop') %}
+                <button type="button" hidden data-act="{{ act }}" data-run="power" onclick="powerBot(this)"
+                    class="btn bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-200 font-semibold px-4 py-2 rounded transition text-sm">{{ t.stats[act] }}</button>
+                {% endfor %}
+            </div>
+            {% endif %}
+
             <!-- Quick stat cards -->
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg">

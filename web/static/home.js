@@ -38,15 +38,13 @@ function renderCard(bot) {
         ? `<img src="${escapeHtml(bot.avatar_url)}" alt="" class="w-12 h-12 rounded-full shrink-0">`
         : `<div aria-hidden="true" class="w-12 h-12 rounded-full bg-indigo-600 shrink-0 flex items-center justify-center font-bold text-white text-lg">${escapeHtml((bot.name || '?')[0].toUpperCase())}</div>`;
 
-    // Logging in depends on the main bot, so it can be neither stopped nor removed.
-    const controls = !IS_OWNER ? '<span></span>' : bot.is_main
-        ? '<span class="text-xs text-gray-400" title="Dashboard logins are checked against this bot\'s server">Main bot</span>'
-        : `<div class="flex gap-1">
+    // Who may log in depends on the main bot's server, so it cannot be removed.
+    const controls = !IS_OWNER ? '<span></span>' : `<div class="flex gap-1">
                ${bot.status === 'stopped'
                    ? `<button type="button" data-act="start" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Start ${name}" class="${SMALL_BUTTON}">Start</button>`
                    : `<button type="button" data-act="restart" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Restart ${name}" class="${SMALL_BUTTON}">Restart</button>
                       <button type="button" data-act="stop" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Stop ${name}" class="${SMALL_BUTTON}">Stop</button>`}
-               <button type="button" data-act="remove" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400">Remove</button>
+               ${bot.is_main ? '' : `<button type="button" data-act="remove" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400">Remove</button>`}
            </div>`;
 
     const invite = bot.invite_url
@@ -62,6 +60,7 @@ function renderCard(bot) {
                 <h2 class="font-bold text-white truncate">${name}</h2>
                 <p class="flex items-center gap-1.5 text-xs text-gray-300 mt-1">
                     <span aria-hidden="true" class="w-2 h-2 rounded-full ${dot}"></span>${label}
+                    ${bot.is_main ? '<span class="text-gray-400" title="Dashboard logins are checked against this bot\'s server">· Main bot</span>' : ''}
                 </p>
             </div>
         </div>

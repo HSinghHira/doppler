@@ -123,9 +123,13 @@ async def current_bot(connection: HTTPConnection, access: CurrentAccess) -> BotI
     bot_id = connection.path_params.get("bot_id", MAIN_BOT_ID)
     if not access.may_use_bot(bot_id):
         raise HTTPException(status_code=404, detail="No such bot.")
-    if bot_id == MAIN_BOT_ID:
+    try:
+        bot = instances.find(bot_id)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # The main bot does not need the file to be readable.
+        if bot_id != MAIN_BOT_ID:
+            raise
         return MAIN_BOT
-    bot = instances.find(bot_id)
     if bot is None:
         raise HTTPException(status_code=404, detail="No such bot.")
     return bot
@@ -287,7 +291,47 @@ _admin_cache: dict[str, tuple[float, bool]] = {}
 
 
 async def ask_if_admin(user_id: str) -> bool | None:
-    """None when the bot cannot tell, because it is down or not connected yet."""
+    """None when neither the bot nor Discord can tell."""
+    answer = await _ask_bot_if_admin(user_id)
+    # An owner has to get in most of all while the bot is stopped or broken.
+    return await _ask_discord_if_admin(user_id) if answer is None else answer
+
+
+ADMINISTRATOR = 1 << 3
+
+
+async def _ask_discord_if_admin(user_id: str) -> bool | None:
+    """The bot's own check, see handle_check_admin() there, without the bot."""
+    guild_id = await get_settings("home_guild_id", "") or ""
+    token = await bot_token(MAIN_BOT)
+    if not token or not guild_id.isdecimal() or not user_id.isdecimal():
+        return None
+
+    try:
+        async with httpx.AsyncClient(headers={"Authorization": f"Bot {token}"}, timeout=10.0) as client:
+            guild, member = await asyncio.gather(
+                client.get(f"{DISCORD_API_BASE}/guilds/{guild_id}"),
+                client.get(f"{DISCORD_API_BASE}/guilds/{guild_id}/members/{user_id}"),
+            )
+        if guild.status_code != 200:
+            return None
+        if member.status_code == 404:
+            return False
+        if member.status_code != 200:
+            return None
+        guild, member = guild.json(), member.json()
+        # The role everyone has carries the server's own id.
+        held = {guild_id, *member["roles"]}
+        return guild["owner_id"] == user_id or any(
+            int(role["permissions"]) & ADMINISTRATOR for role in guild["roles"] if role["id"] in held
+        )
+    except Exception as e:
+        logging.warning("Could not ask Discord about dashboard access: %s", e)
+        return None
+
+
+async def _ask_bot_if_admin(user_id: str) -> bool | None:
+    """None when it cannot tell, because it is down or not connected yet."""
     try:
         async with httpx.AsyncClient() as client:
             response = await client.post(
@@ -528,13 +572,6 @@ class BotEnabledPayload(BaseModel):
     enabled: bool
 
 
-def _added_bot(bot: BotInstance) -> BotInstance:
-    # Login is checked against the main bot, so without it nobody gets back in.
-    if bot.is_main:
-        raise HTTPException(status_code=400, detail="The main bot cannot be stopped or removed.")
-    return bot
-
-
 @app.get("/", response_class=HTMLResponse)
 @allows(MODERATOR)
 async def get_home(request: Request):
@@ -620,14 +657,14 @@ async def add_bot(payload: AddBotPayload, record: Record):
 
 @app.post("/api/bots/{bot_id}/enabled")
 async def set_bot_enabled(bot: CurrentBot, payload: BotEnabledPayload, record: Record):
-    instances.update(_added_bot(bot).id, enabled=payload.enabled)
+    instances.update(bot.id, enabled=payload.enabled)
     record("Started the bot" if payload.enabled else "Stopped the bot", bot=bot)
     return JSONResponse({"status": "ok"})
 
 
 @app.post("/api/bots/{bot_id}/restart")
 async def restart_bot(bot: CurrentBot, record: Record):
-    instances.update(_added_bot(bot).id, restart=True)
+    instances.update(bot.id, restart=True)
     record("Restarted the bot", bot=bot)
     return JSONResponse({"status": "ok"})
 
@@ -635,7 +672,10 @@ async def restart_bot(bot: CurrentBot, record: Record):
 @app.delete("/api/bots/{bot_id}")
 async def remove_bot(bot: CurrentBot, record: Record):
     """Stop a bot and forget its token. Its settings stay on disk."""
-    instances.remove(_added_bot(bot).id)
+    if bot.is_main:
+        # Who may log in depends on its server.
+        raise HTTPException(status_code=400, detail="The main bot cannot be removed.")
+    instances.remove(bot.id)
     record("Removed the bot", bot=bot)
     await set_settings("discord_bot_token", "", "Main", bot_id=bot.id)
     await asyncio.to_thread(backup.forget_requests, bot.id)
@@ -1676,6 +1716,8 @@ async def switch_presence(bot: CurrentBot, payload: PresencePayload, record: Rec
     """Let the bot see members' online status, or not. It restarts for that."""
     answer = await _call_bot(bot, "POST", "/internal/presence", {"enabled": payload.enabled})
     record(f"Turned {'on' if payload.enabled else 'off'} members' online status", bot=bot)
+    if answer["restart_needed"]:
+        instances.update(bot.id, restart=True)
     return JSONResponse(answer)
 
 
@@ -1962,7 +2004,8 @@ async def get_stats(bot: CurrentBot):
         "memory_percent": mem.percent,
         "memory_used_mb": round(mem.used / (1024 * 1024)),
         "memory_total_mb": round(mem.total / (1024 * 1024)),
-        "bot": await _bot_stats(bot),
+        "bot": await _bot_stats(bot) if bot.enabled else None,
+        "stopped": not bot.enabled,
     }
 
     return JSONResponse(stats)

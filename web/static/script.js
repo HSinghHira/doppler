@@ -84,6 +84,8 @@ async function refreshStats() {
         const pluginsEl = document.getElementById('statPlugins');
         const latencyEl = document.getElementById('statLatency');
 
+        if (IS_OWNER) showPower(data.stopped);
+
         if (data.bot) {
             const online = data.bot.connected;
             if (statusDot) statusDot.className = `w-2.5 h-2.5 rounded-full ${online ? 'bg-green-500' : 'bg-red-500'}`;
@@ -93,7 +95,7 @@ async function refreshStats() {
             if (latencyEl) latencyEl.textContent = data.bot.latency_ms !== null ? `${data.bot.latency_ms} ms` : '—';
         } else {
             if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500';
-            if (statusText) statusText.textContent = 'Unreachable';
+            if (statusText) statusText.textContent = data.stopped ? 'Stopped' : 'Unreachable';
             if (uptimeEl) uptimeEl.textContent = '—';
             if (pluginsEl) pluginsEl.textContent = '—';
             if (latencyEl) latencyEl.textContent = '—';
@@ -101,6 +103,28 @@ async function refreshStats() {
     } catch (err) {
         console.error('Error fetching stats:', err);
     }
+}
+
+// Start, or restart and stop: whichever the bot can do now.
+function showPower(stopped) {
+    document.querySelectorAll('#botPower [data-act]').forEach(button => {
+        button.hidden = (button.dataset.act === 'start') !== stopped;
+    });
+}
+
+const POWER = {
+    start: ['Starting...', 'The bot is starting.'],
+    restart: ['Restarting...', 'The bot is restarting. That takes a few seconds.'],
+    stop: ['Stopping...', 'The bot is stopped.'],
+};
+
+function powerBot(button) {
+    const act = button.dataset.act;
+    DopplerUI.run(button, async () => {
+        if (act === 'restart') await api('POST', `/api${BOT_BASE}/restart`);
+        else await api('POST', `/api${BOT_BASE}/enabled`, { enabled: act === 'start' });
+        await refreshStats();
+    }, { busy: POWER[act][0], done: POWER[act][1] });
 }
 
 function initStats() {

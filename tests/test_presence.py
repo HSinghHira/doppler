@@ -32,7 +32,6 @@ class PresenceTest(unittest.IsolatedAsyncioTestCase):
         self.bot = core.DopplerBot(command_prefix="!", intents=self.intents, tree_cls=core.DopplerTree)
         self.bot.plugins = mock.Mock(load_all=mock.AsyncMock(side_effect=self.at_setup))
         self.seen = []
-        self.restart = mock.Mock()
 
         client = httpx.AsyncClient
         transport = httpx.MockTransport(self.discord)
@@ -42,7 +41,7 @@ class PresenceTest(unittest.IsolatedAsyncioTestCase):
             (httpx, "AsyncClient", lambda: client(transport=transport)),
             (core, "bot", self.bot),
             (core, "intents", self.intents),
-            (core, "restart_soon", self.restart),
+            (core, "exit_for_certain", mock.Mock()),
             (core, "start_internal_api", mock.AsyncMock()),
             (core, "resolve_token", mock.AsyncMock(return_value="token")),
             (self.bot, "start", mock.AsyncMock()),
@@ -93,14 +92,11 @@ class PresenceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_switching_on_and_off(self):
         status, answer = await self.switch(True)
-        self.assertEqual((status, answer["restarting"]), (200, True))
+        self.assertEqual((status, answer["restart_needed"]), (200, True))
         self.assertTrue(await self.starts_with_it())
-        self.restart.reset_mock()
 
-        self.assertFalse((await self.switch(True))[1]["restarting"])
-        self.restart.assert_not_called()
-        self.assertTrue((await self.switch(False))[1]["restarting"])
-        self.restart.assert_called_once()
+        self.assertFalse((await self.switch(True))[1]["restart_needed"])
+        self.assertTrue((await self.switch(False))[1]["restart_needed"])
         self.assertFalse(await self.starts_with_it())
 
     async def test_refused_while_discord_does_not_allow_it(self):
@@ -109,7 +105,6 @@ class PresenceTest(unittest.IsolatedAsyncioTestCase):
         self.answer = None
         self.assertEqual((await self.switch(True))[0], 502)
         self.assertFalse(await presence.is_switched_on())
-        self.restart.assert_not_called()
 
 
 if __name__ == "__main__":
