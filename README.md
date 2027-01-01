@@ -4,11 +4,12 @@
 
 Doppler is a self-hosted, open-source Discord bot with a web dashboard for configuration — no code editing or redeploys needed for day-to-day settings changes.
 
-![The dashboard's stats tab: bot status, host load and the log as it is written](docs/stats-page.png)
+![A bot's Stats page: Restart and Stop buttons, bot status, host load and the live log, with plugin pages in the sidebar](docs/stats-page.png)
 
 ## Contents
 
 - [What Doppler is](#what-doppler-is) — [the bot](#the-bot) · [available plugins](#available-plugins)
+- [The dashboard](#the-dashboard) — [home page](#home-page) · [a bot's pages](#a-bots-pages) · [settings](#settings) · [on a phone](#on-a-phone)
 - [Plugins](#plugins) — [provider credentials](#provider-credentials) · [sources and trust](#sources-and-trust) · [sidecar containers](#sidecar-containers)
 - [Requirements](#requirements)
 - [Quick start (Docker)](#quick-start-docker)
@@ -16,6 +17,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Staff](#staff)
 - [Public pages](#public-pages)
 - [Activity](#activity)
+- [Backup and restore](#backup-and-restore)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
 - [Writing a plugin](documentation.md) — the API reference
@@ -42,9 +44,10 @@ as a trusted source out of the box.
 - 🧩 **Plugin host** — install, enable, configure and reload plugins while the
   bot stays connected. Each plugin declares its settings in code and the
   dashboard generates the form; see [documentation.md](documentation.md).
-- 📊 **Web dashboard** — live bot stats, a log streamed as it is written, a
-  plugin browser, and generated settings forms. Channel, category and role
-  settings are pickers filled from your server, not boxes for an id.
+- 📊 **Web dashboard** — live bot stats and log, a plugin browser, and generated
+  settings forms, on a computer or a phone. Channel, category and role settings
+  are pickers filled from your server, not boxes for an id. See
+  [The dashboard](#the-dashboard).
 - 🩺 **Diagnostics report** — one file with versions, plugin state, sidecar
   containers and the current log, for attaching to a bug report. Secret values
   are replaced with their length.
@@ -73,9 +76,59 @@ as a trusted source out of the box.
 A plugin from a trusted source can also add its own page to the dashboard's sidebar, which
 is how the music and embed pages get there.
 
+## The dashboard
+
+### Home page
+
+![The home page: a card for each bot with its status, server and buttons, and links to Staff and Activity](docs/home-page.png)
+
+The dashboard opens on a list of your bots. Each card shows whether the bot is
+online, which server it is in and how many plugins are running, with buttons to
+start, restart, stop or open it. Bots you added can also be removed here.
+
+**Add a bot**, **Staff** and **Activity** are at the top, for owners only. A count
+next to **Staff** says how many people are waiting for approval.
+
+### A bot's pages
+
+Opening a bot shows its own sidebar:
+
+| | |
+|---|---|
+| **Server** | Chooses which server you are looking at. Only there when the bot is in several |
+| **Stats** | Status, uptime, latency, host CPU and RAM. Owners also get Restart and Stop, the live log and the diagnostics download |
+| **Plugins** | **Installed** turns plugins on and off and holds their settings, **Browse** installs new ones, and **Sources** lists where they come from |
+| **Settings** | The bot itself; see [below](#settings) |
+| **Activity** | The [activity history](#activity) of this bot |
+| **Plugin pages** | Pages that plugins add, grouped by author, such as "Sam's Plugins". Each group can be closed |
+
+When a plugin has a newer version, a count appears next to **Plugins**, and its card
+lists what changed next to an **Update** button. Updating does not restart the bot.
+
+Moderators and managers see only the parts their role allows; see [Staff](#staff).
+
+### Settings
+
+![Settings, Profile: the bot's name, description, picture and banner next to a preview](docs/profile-page.png)
+
+| | |
+|---|---|
+| **Main Settings** | The main server, the currency's symbol and name, and whether the bot sees members' online status and activity |
+| **Profile** | The bot's name, description, picture and banner, with a preview |
+| **Servers** | Lets the bot be in several servers, and lists the ones it is in |
+| **AI Provider** | The provider, its key and the model, shared by every plugin that uses one |
+| **API & System** | The bot token, and for the main bot the OAuth2 client secret |
+| **Backup** | Saves and restores the bot's settings and plugin data; see [Backup and restore](#backup-and-restore) |
+
+### On a phone
+
+The same dashboard works on a phone. The sidebar becomes a menu behind the ☰ button.
+
+<img src="docs/phone.png" width="520" alt="The dashboard on a phone: the Stats page, and the same page with the menu open">
+
 ## Plugins
 
-![The plugins tab: each installed plugin with its version, state, settings and a reload button](docs/plugins-page.png)
+![The Plugins page: installed plugins with their version, state and a reload button, one of them with an update available](docs/plugins-page.png)
 
 A plugin is a self-contained folder holding a `plugin.json` manifest and its Python code. Installed plugins land in `plugins/` at the repo root, which the broker writes, the bot only reads, and git ignores — so they survive an image rebuild and never end up in your commits.
 
@@ -302,6 +355,8 @@ Others can use the dashboard without being an administrator of your server. They
 sign in with Discord, choose **Ask for access**, and can do nothing until an owner
 approves them under **Staff** on the home page, with a role and the bots it is for.
 
+![The Staff page: one person waiting for approval, and two staff members with their roles](docs/staff-page.png)
+
 | | Moderator | Manager | Owner |
 | --- | --- | --- | --- |
 | Status page | ✓ | ✓ | ✓ |
@@ -346,6 +401,8 @@ leaderboard. It is off until an owner turns it on under the plugin on the
 **Activity** on the home page lists who changed what in the dashboard, and when: bots,
 plugins and their settings, servers, staff, tokens, sources and backups. Only owners
 can open it.
+
+![The Activity page: changes listed by time with who made them, and filters for person and bot](docs/activity-page.png)
 
 - For switches, numbers and menus it has the old and the new value. For anything else,
   such as texts, channels and keys, it only says that it changed.
