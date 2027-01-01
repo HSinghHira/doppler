@@ -10,7 +10,7 @@ much less often than the bot around it.
 
 - Python packages for plugins. A plugin that needs some shows a **Review packages**
   button; an owner sees every package and version first, and nothing is installed
-  before they approve. Needs `make update`, since both images change.
+  before they approve. Needs `./doppler update`, since both images change.
 - Plugin API 2.6: `drawing.draw_text()` writes in most languages and with emoji.
   Pillow and the Noto fonts are included, which adds about 150 MB to the bot's
   image. Plugins that target an older version keep working unchanged.
@@ -23,7 +23,7 @@ much less often than the bot around it.
   logging in. They are read-only, limited in how often they can be loaded, and off
   until an owner turns one on under the plugin on the Plugins page. Plugins offer one
   with plugin API 2.6: `public_page` and `ctx.add_public_endpoint()`. All others keep
-  working unchanged. Update the bot and the dashboard together, as `make update` does.
+  working unchanged. Update the bot and the dashboard together, as `./doppler update` does.
 - An Activity page, linked from the home page and each bot's sidebar, says who changed
   what in the dashboard and when. It can be filtered by person and bot, and is for
   owners only. Tokens, keys and texts are never in it, only that they changed. Plugins
@@ -33,7 +33,7 @@ much less often than the bot around it.
   chosen plugin pages, or a manager, who also changes plugin settings. Neither can
   see tokens or the log, or install plugins. The main server's owner and
   administrators keep full access and have nothing to set up. Update the bot and
-  the dashboard together, as `make update` does.
+  the dashboard together, as `./doppler update` does.
 - A bot's name, picture, banner and description can be changed under **Settings →
   Profile**, with a preview. Discord limits how often a name can change; that is
   shown next to the name, and the other changes are still saved.
@@ -63,12 +63,11 @@ much less often than the bot around it.
   restarted and removed. One install can now run several, each with its own
   server, plugin settings, sidecar containers and log. A bot's dashboard is at
   `/bots/<id>`; an existing install keeps its data and becomes the main bot.
-  Upgrading needs `make update`, since the bot and broker images both change.
+  Upgrading needs `./doppler update`, since the bot and broker images both change.
 - Plugin API 2.3: `ctx.has_plugin()` tells a plugin whether its own bot uses
   another plugin. The installed files are shared by every bot, so looking in
   `bot.plugins.manifests` also finds what was installed for a different one.
-  Plugins targeting 2.0 and 2.1 keep loading unchanged. 2.2 is skipped, because
-  upstream uses it for an API this bot does not have.
+  Plugins targeting an earlier 2.x keep loading unchanged.
 - Plugin API 2.3: a plugin page can ask for the dashboard's own buttons, tables,
   forms and click feedback with `"ui": true`. Existing pages are unchanged.
 - The dashboard works on phones: the menu slides out, plugin pages use the full
@@ -76,7 +75,25 @@ much less often than the bot around it.
 - Backup and restore, under Settings → Backup: one encrypted file with a bot's
   settings and everything its plugins store. A restore shows what is in the file
   before anything changes, and can be undone. Tokens and keys that belong to the
-  install are never in the file. Needs `make update`, for a new dependency.
+  install are never in the file. Needs `./doppler update`, for a new dependency.
+- Plugin API 2.2: `ctx.economy`, a wallet per member shared by every plugin.
+  `balance`, `add`, `take`, `transfer`, `top` and `set`, with the affordability check
+  inside the write so two plugins spending at once cannot overdraw. Bots have
+  no wallets. Plugins targeting an earlier 2.x keep loading unchanged.
+- A currency symbol and name under **Settings → Main**, read by plugins through
+  `ctx.economy.currency()`. A server emoji pasted as `<:name:id>` is previewed
+  in the field, since that syntax means nothing to a browser on its own.
+- `./doppler`, replacing the makefile: `start`, `stop`, `restart`, `status`,
+  `logs [service]`, `update`.
+- Issue forms for bug reports and feature requests, the bug form asking for the
+  diagnostics report.
+- Tests, run by GitHub Actions on every push and pull request: plugin
+  manifests, installing from a source, wallets (including spending from two
+  places at once), and shellcheck on `./doppler`. `pip install -r
+  requirements-dev.txt`, then `pytest`.
+- A catalogue entry may say where its plugin is with `path`, so a source can
+  group plugins by author (`doppler/plugins/music`). Without it the plugin is
+  expected at the root, as before.
 
 ### Changed
 
@@ -85,7 +102,7 @@ much less often than the bot around it.
 - Someone who stops being an administrator of the main server loses access within a
   minute. Before, they kept it until they logged out.
 - Navigation moved from the top bar to a sidebar on the left. Plugin pages are in
-  collapsible groups named after their author, such as "Hira's Plugins". Each tab
+  collapsible groups named after their author, such as "Sam's Plugins". Each tab
   has its own address, so a reload stays on it and the back button works.
 - Buttons show that they are working, ignore a second click, and report success
   or the error in a message on the page instead of a browser pop-up.
@@ -94,42 +111,60 @@ much less often than the bot around it.
   the first one as soon as setup has saved a token.
 - `YOUTUBE_OAUTH_REFRESH_TOKEN` from `.env` only reaches the main bot. It was
   copied into every bot's music settings, and came back after being cleared.
+- On a fresh install the bot waits for first-run setup instead of exiting and
+  being restarted every few seconds. The internal API is already listening by
+  then, so the dashboard can reach it while the token is still being entered,
+  and a slow setup no longer fills the log directory with one file per attempt.
+- The compose project name is pinned, so renaming the directory no longer
+  orphans the running containers.
+- The official plugins moved to their own repository,
+  [omka-1337/doppler-plugins](https://github.com/omka-1337/doppler-plugins).
 
 ### Fixed
 
 - A bot could stay offline after the online status switch restarted it. If a plugin
   was still busy, the old process never ended, so no new one was started. A bot that
   has stopped now ends within seconds, whatever a plugin is doing.
-- Official plugins could not be installed or updated, because they moved to
-  omka-1337/doppler-plugins, into folders that the catalogue names in `path`. New
-  installs now look there, and `path` works for any source. An existing install keeps
-  its own list: if it still names `omka-1337/Doppler-DiscordBot`, add the new address
-  under Plugins → Sources and trust it.
-- A plugin could trust its own source, install other plugins or approve packages by
-  asking the broker, which did not check who was asking. Only the dashboard can now.
+- The broker checks who is asking. Changing sources and their trust, installing
+  plugins and approving packages are only accepted from the dashboard.
 - The Trusted switch and the Remove and Install buttons did nothing for a plugin
   source with an apostrophe in its name.
-- A plugin could open the dashboard to everyone by clearing the main server in the
-  bot's database. Once logging in is set up, it stays required. `.env` remembers this
-  as `DASHBOARD_LOGIN_REQUIRED`.
-- Plugins could read the AI keys, because the bot container was given the whole
-  project folder, `secrets/` included. They could also change the dashboard's code and
-  other files that run outside the bot. The bot now only gets its own code and the
-  plugins, read-only, and `savedata/` and `logs/`. `make update` applies this; keys and
-  settings stay as they are. If you have run a plugin you do not trust, replace your AI
-  keys and the Discord client secret. A plugin that kept files outside `ctx.data_dir`
-  and `ctx.savedata_dir` loses them when the container is recreated.
-- A failed request for Gemini's list of models put the key in the error message and
-  in the broker's log.
+- Once logging in to the dashboard is set up, it stays required. `.env` remembers
+  this as `DASHBOARD_LOGIN_REQUIRED`.
+- The bot container no longer gets the whole project folder, only its own code and the
+  plugins, read-only, and `savedata/` and `logs/`. `./doppler update` applies this; keys
+  and settings stay as they are. A plugin that kept files outside `ctx.data_dir` and
+  `ctx.savedata_dir` loses them when the container is recreated.
+- Errors from Gemini's list of models no longer include the request's address.
 - A bot invited to its first server while already running only settled there, and
   registered its commands, after a restart.
 - A plugin that crashed while starting left its commands, listeners, buttons,
   endpoints, background tasks and containers behind, which could also make the
   next attempt fail. All of it is removed now. Its settings and data are kept.
-- Turning a plugin on twice in quick succession started it twice at once, and the
-  second start failed on the first one's commands.
 - Installing a plugin that another bot had already installed left it switched off
   on the bot it was being installed for.
+- Enabling a plugin twice could crash it. A plugin whose setup waits on the
+  broker takes longer than the dashboard's timeout, so a second click started a
+  second load while the first was still running; both passed the "already
+  loaded?" check and the second died on `add_cog`. Loading, unloading and
+  reloading now take a lock per plugin.
+- A slow answer from the bot was reported as "Bot is not reachable", which sent
+  people looking in the wrong place. A timeout now says so, and says the work
+  may still be in progress.
+- The bot reported itself as connected before it had ever connected, because a
+  client that has not started is not "closed" either. The setup page waited on
+  that flag, so it could move on too soon.
+- `./doppler stop` left plugin sidecars running. They are created by the broker
+  through the Docker API, so they carry no compose project label and `compose
+  down` walked past them; the stale container then held the network open too.
+- A plugin's sidecar could fail to start on a cold boot. The bot asked the
+  broker for it the moment its plugins loaded, which was a fraction of a second
+  before the broker began listening, and the music plugin came up with no
+  Lavalink. The broker has a healthcheck now and the bot waits for it.
+- The broker's uninstall took a plugin id as a directory name unchecked, so
+  `../config` would have deleted the configuration. Ids are checked now, on
+  install too, and only plugins a source's `index.json` lists can be installed
+  from it.
 
 ## 0.5.0 — 2026-09-11
 

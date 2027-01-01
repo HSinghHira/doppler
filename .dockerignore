@@ -26,3 +26,5 @@ docs
 # Python cache
 __pycache__
 *.pyc
+tests
+.pytest_cache

@@ -40,6 +40,14 @@ class SourceError(Exception):
     """Raised for an unknown source, a bad catalog, or a failed install."""
 
 
+# The id becomes a directory name under /plugins, so anything looser than the
+# bot's manifest check -- "../config" -- would reach outside it.
+def _check_id(plugin_id) -> str:
+    if not is_plugin_id(plugin_id):
+        raise SourceError(f"{plugin_id!r} is not a valid plugin id.")
+    return plugin_id
+
+
 def _read_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -104,8 +112,8 @@ def source_of(plugin_id: str) -> str | None:
 
 def _catalog_url(source: dict) -> str:
     # The refs/heads/ form is required rather than cosmetic: a branch name
-    # containing a slash ("feature/plugins") is otherwise ambiguous with the
-    # file path that follows it.
+    # containing a slash ("feature/x") is otherwise ambiguous with the file
+    # path that follows it.
     return (
         f"https://raw.githubusercontent.com/{source['repo']}/"
         f"refs/heads/{source['branch']}/index.json"
@@ -250,18 +258,35 @@ async def catalog(cached: bool = False) -> tuple[list[dict], dict[str, str]]:
     return entries, errors
 
 
-def plugin_path(catalog: dict, plugin_id: str) -> str:
-    """Where a plugin is in its source's repository.
+def plugin_path(entry: dict) -> str:
+    """Where a catalog entry's plugin lives inside its source's repository.
 
-    A catalogue may group its plugins in folders and give each one's ``path``.
-    Without one, it is a folder named after the plugin.
+    Catalogs group plugins by author (``doppler/plugins/music``), so an entry
+    names its own directory in ``path``. An entry without one is a directory
+    named after its id at the repository root -- the layout every source used
+    before grouping, and still a valid one.
     """
-    entry = next((p for p in catalog["plugins"] if isinstance(p, dict) and p.get("id") == plugin_id), {})
-    path = entry.get("path") or plugin_id
-    # From someone else's repository: only ever down into that repository.
-    if not isinstance(path, str) or any(part in ("", ".", "..") for part in path.split("/")):
-        raise SourceError(f"The catalogue has an invalid path for {plugin_id!r}.")
-    return path
+    raw = entry.get("path") or entry.get("id") or ""
+    if not isinstance(raw, str) or not raw.strip("/"):
+        raise SourceError(f"Catalog entry {entry.get('id')!r} has no usable path.")
+
+    # The path comes from someone else's repository, so it may only point
+    # down into that repository, never up and out of the archive.
+    if raw.startswith("/") or "\\" in raw:
+        raise SourceError(f"Catalog path {raw!r} must be a relative path.")
+    # Split by hand: PurePosixPath would quietly drop "." and "//", and a
+    # catalog that writes them is better told than second-guessed.
+    parts = raw.strip("/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise SourceError(f"Catalog path {raw!r} must not contain '.', '..' or empty parts.")
+    return "/".join(parts)
+
+
+def find_entry(catalog: dict, plugin_id: str) -> dict:
+    for entry in catalog.get("plugins", []):
+        if isinstance(entry, dict) and entry.get("id") == plugin_id:
+            return entry
+    raise SourceError(f"The catalog does not offer a plugin {plugin_id!r}.")
 
 
 def _safe_members(tar: tarfile.TarFile, wanted_prefix: str):
@@ -283,12 +308,7 @@ def _safe_members(tar: tarfile.TarFile, wanted_prefix: str):
         yield member
 
 
-async def install(source_name: str, plugin_id: str) -> dict:
-    """Download one plugin from a source and put it in the plugins directory."""
-    source = find_source(source_name)
-    path = plugin_path(await fetch_catalog(source), plugin_id)
-    url = _archive_url(source)
-
+async def _download(url: str) -> bytes:
     chunks: list[bytes] = []
     total = 0
     try:
@@ -306,7 +326,20 @@ async def install(source_name: str, plugin_id: str) -> dict:
     except aiohttp.ClientError as e:
         raise SourceError(f"Could not download {url}: {e}") from e
 
-    payload = b"".join(chunks)
+    return b"".join(chunks)
+
+
+async def install(source_name: str, plugin_id: str) -> dict:
+    """Download one plugin from a source and put it in the plugins directory."""
+    _check_id(plugin_id)
+    source = find_source(source_name)
+
+    # Only what the catalog offers can be installed, and the catalog is what
+    # says where in the repository it is.
+    entry = find_entry(await fetch_catalog(source), plugin_id)
+    path = plugin_path(entry)
+
+    payload = await _download(_archive_url(source))
 
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tar:
         names = tar.getnames()
@@ -328,9 +361,10 @@ async def install(source_name: str, plugin_id: str) -> dict:
                 member.name = member.name[len(prefix):]
                 tar.extract(member, staging_path)
 
-            if not (staging_path / "plugin.json").is_file():
+            manifest_file = staging_path / "plugin.json"
+            if not manifest_file.is_file():
                 raise SourceError(f"{plugin_id!r} has no plugin.json.")
-            _check_manifest(staging_path / "plugin.json", plugin_id)
+            manifest = _check_manifest(manifest_file, plugin_id, path)
 
             target = INSTALLED_ROOT / plugin_id
             INSTALLED_ROOT.mkdir(parents=True, exist_ok=True)
@@ -338,8 +372,6 @@ async def install(source_name: str, plugin_id: str) -> dict:
                 shutil.rmtree(target)
             shutil.copytree(staging_path, target)
             _make_readable(target)
-
-    manifest = json.loads((INSTALLED_ROOT / plugin_id / "plugin.json").read_text(encoding="utf-8"))
 
     installed = load_installed()
     installed[plugin_id] = {"source": source_name, "version": manifest.get("version", "")}
@@ -349,14 +381,18 @@ async def install(source_name: str, plugin_id: str) -> dict:
     return {"id": plugin_id, "version": manifest.get("version", ""), "source": source_name}
 
 
-def _check_manifest(path: Path, plugin_id: str) -> None:
+def _check_manifest(file: Path, plugin_id: str, path: str) -> dict:
     """Refuse what the bot could not load, while the old version is still there."""
     try:
-        manifest = parse_manifest(json.loads(path.read_text(encoding="utf-8")))
-    except (PluginManifestError, ValueError) as e:
+        manifest = json.loads(file.read_text(encoding="utf-8"))
+        parsed = parse_manifest(manifest)
+    except (PluginManifestError, OSError, ValueError) as e:
         raise SourceError(f"{plugin_id!r} was not installed: {e}") from e
-    if manifest.id != plugin_id:
-        raise SourceError(f"{plugin_id!r} was not installed: its plugin.json is for {manifest.id!r}.")
+    # The directory is installed under the id the catalog gave, and the loader
+    # insists the two agree.
+    if parsed.id != plugin_id:
+        raise SourceError(f"{path}/plugin.json declares id {parsed.id!r}, not {plugin_id!r}.")
+    return manifest
 
 
 def _make_readable(path: Path) -> None:
@@ -372,7 +408,7 @@ def _make_readable(path: Path) -> None:
 
 
 def uninstall(plugin_id: str) -> None:
-    target = INSTALLED_ROOT / plugin_id
+    target = INSTALLED_ROOT / _check_id(plugin_id)
     if not target.is_dir():
         raise SourceError(f"{plugin_id!r} is not installed.")
 

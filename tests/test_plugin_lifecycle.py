@@ -271,7 +271,7 @@ class LifecycleTest(PluginTest):
     def test_api_versions(self):
         accepted = {v: manifest.is_api_compatible(v) for v in ("2.0", "2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "1.0")}
         self.assertEqual(
-            accepted, {"2.0": True, "2.1": True, "2.2": False, "2.3": True, "2.4": True, "2.5": True, "2.6": True, "2.7": False, "1.0": False}
+            accepted, {"2.0": True, "2.1": True, "2.2": True, "2.3": True, "2.4": True, "2.5": True, "2.6": True, "2.7": False, "1.0": False}
         )
 
 

@@ -52,7 +52,7 @@ A complete, working plugin.
     "id": "hello",
     "name": "Hello",
     "version": "1.0.0",
-    "api_version": "2.1",
+    "api_version": "2.2",
     "description": "Replies to /hello.",
     "author": "you",
     "icon": "👋"
@@ -125,9 +125,6 @@ more than the bot has is refused outright rather than failing halfway through,
 and a major bump refuses every plugin built for the previous one — which is what
 2.0 does to plugins written for 1.x.
 
-2.2 is the one gap: upstream Doppler uses that number for an economy API this bot
-does not have, so a plugin asking for 2.2 is refused.
-
 | Version | Added |
 | --- | --- |
 | 2.6 | Text on images in any language: `drawing`. Python packages from `requirements`, once approved |
@@ -138,6 +135,7 @@ does not have, so a plugin asking for 2.2 is refused.
 | 2.5 | Who is signed in to the dashboard: `ctx.request_user()`, `doppler.user()` |
 | 2.4 | Settings per server: `per_server`, `settings.for_guild()`, `ctx.guilds`, `ctx.active_in()`, `ctx.request_guild()`, `shared` settings, `doppler.server()` |
 | 2.3 | `ctx.has_plugin()`, and cleaning up after a failed `setup()` |
+| 2.2 | A wallet per member, shared by every plugin: `ctx.economy` |
 | 2.1 | The `category` setting type |
 
 ## The Plugin class
@@ -285,6 +283,60 @@ Raises `AIError`.
 if await self.ctx.ai.is_configured():
     reply = await self.ctx.ai.complete("You are terse.", "Say hello.")
 ```
+
+### `ctx.economy`
+
+One wallet per member, shared by every plugin. Currency lives in the bot's
+database rather than a plugin's, because the point of it is to be shared: a shop
+and a game have to see one balance between them. Amounts are whole numbers.
+A wallet belongs to one bot. If that bot is in several servers, they share it.
+
+```python
+balance = await self.ctx.economy.balance(member)
+await self.ctx.economy.add(member, 100)
+
+try:
+    left = await self.ctx.economy.take(member, 250)
+except InsufficientFunds:
+    await interaction.response.send_message("You cannot afford that.")
+
+await self.ctx.economy.transfer(sender, recipient, 50)
+```
+
+`balance`, `add`, `take`, `transfer` and `set` all accept a member, a user, or a
+plain id. `take` and `transfer` raise `InsufficientFunds` rather than letting a
+balance go negative, and the check happens inside the write, so two plugins
+spending at the same moment cannot both succeed against the same coins.
+
+Bots have no wallets: passing one raises `EconomyError`. An id for an account
+the bot has never seen cannot be checked, and is allowed rather than guessed at.
+
+`set` overwrites a balance outright. It is there for putting a mistake right,
+not for gameplay.
+
+`top()` is the leaderboard. It returns `{"user_id": ..., "balance": ...}`,
+richest first, skipping wallets that hold nothing. Pass `limit=None` for the
+whole table if the plugin wants to rank things its own way. Ids rather than
+members, because resolving a member may need a request and which of them to
+show is the plugin's business.
+
+```python
+for place, row in enumerate(await self.ctx.economy.top(limit=10), start=1):
+    member = guild.get_member(row["user_id"])
+    ...
+```
+
+`currency()` returns what the operator calls the money, set once under
+**Settings → Main** and shared by every plugin so a shop and a game do not
+invent two different names for the same coins.
+
+```python
+money = await self.ctx.economy.currency()
+f"{money['symbol']} {balance} {money['name']}".strip()   # "🪙 250 coins"
+```
+
+`symbol` may be a plain emoji, a server one in Discord's `<:name:id>` form, or
+empty. `name` always has something in it, falling back to "coins".
 
 ### `ctx.services`
 
@@ -537,7 +589,7 @@ do mix bots up:
 When a generated settings form cannot express your UI, ship an HTML file and
 declare it in the manifest. It gets its own link in the dashboard's sidebar,
 which appears when the plugin starts and disappears when it stops. Links are
-grouped by the manifest's `author`: every page by `Hira` is under "Hira's
+grouped by the manifest's `author`: every page by `Sam` is under "Sam's
 Plugins".
 
 ```json
@@ -767,15 +819,16 @@ The broker fixes everything else, and a manifest cannot ask otherwise:
 
 ## Publishing
 
-A source is a GitHub repository and branch with one folder per plugin at the
-root, plus an `index.json` the browser reads. Add it under **Plugins →
-Sources**; it starts untrusted.
+A source is a GitHub repository and branch holding one folder per plugin,
+plus an `index.json` at the root that the browser reads. Add it under
+**Plugins → Sources**; it starts untrusted.
 
 ```
 index.json
-my_plugin/
-    plugin.json
-    plugin.py
+me/plugins/
+    my_plugin/
+        plugin.json
+        plugin.py
 ```
 
 ```json
@@ -784,6 +837,7 @@ my_plugin/
     "plugins": [
         {
             "id": "my_plugin",
+            "path": "me/plugins/my_plugin",
             "name": "My Plugin",
             "version": "1.1.0",
             "api_version": "2.5",
@@ -799,8 +853,9 @@ my_plugin/
 }
 ```
 
-A plugin's folder can also be somewhere else in the repository. Say where with
-`"path": "folder/my_plugin"` in its `index.json` entry.
+`path` says where the plugin's folder is, and the folder must be named after
+its id. Leave `path` out and the folder is expected at the root, `my_plugin/`.
+Only plugins listed in `index.json` can be installed.
 
 ### Updates
 
