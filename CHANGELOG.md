@@ -8,6 +8,11 @@ much less often than the bot around it.
 
 ### Added
 
+- The home page tells owners when there is a newer version of Doppler, and what is new.
+  Where Doppler runs from a published image, such as on ZimaOS, an **Update** button
+  installs it: it copies the data, starts the new version, and goes back to the old one
+  if that does not work. Other installs are still updated with `make update`. Alerts on
+  Discord mention a new version too.
 - Alerts on Discord, under Settings → Main Settings. The main bot sends you a direct
   message when a bot is offline for three minutes, a plugin does not work, a plugin
   can be updated or a nightly backup fails. Off by default, for each owner separately.

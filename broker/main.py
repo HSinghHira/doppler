@@ -22,12 +22,13 @@ import logging
 import os
 import re
 import socket
+import threading
 from pathlib import Path
 
 import docker
 from aiohttp import web
 
-from broker import access, packages, secret_store, sources
+from broker import access, packages, secret_store, sources, updates
 from broker.providers import ai as ai_providers
 from dopplerbot.plugins.manifest import PluginManifestError, load_manifest, sidecar_name
 
@@ -613,6 +614,32 @@ async def handle_ai_models(request):
     })
 
 
+# ---------------------------------------------------------------------
+# Doppler itself.
+
+async def handle_update(request):
+    return web.json_response({"status": "ok", **await updates.describe(client)})
+
+
+async def handle_install_update(request):
+    data = await request.json()
+    try:
+        await asyncio.to_thread(updates.begin, client, data.get("version"))
+    except updates.UpdateError as e:
+        return web.json_response({"status": "error", "message": str(e)}, status=409)
+    except Exception as e:
+        log.exception("Failed to start an update")
+        return web.json_response({"status": "error", "message": f"{type(e).__name__}: {e}"}, status=500)
+    return web.json_response({"status": "ok"})
+
+
+def look_after_update():
+    try:
+        updates.look_after(client)
+    except Exception:
+        log.exception("Could not finish what the last update left")
+
+
 def make_app(token: str):
     app = web.Application(middlewares=[access.only_dashboard(token)])
     app.router.add_get("/health", handle_health)
@@ -633,10 +660,13 @@ def make_app(token: str):
     app.router.add_post("/providers", handle_set_provider)
     app.router.add_post("/ai/complete", handle_ai_complete)
     app.router.add_get("/ai/models", handle_ai_models)
+    app.router.add_get("/update", handle_update)
+    app.router.add_post("/update", handle_install_update)
     return app
 
 
 if __name__ == "__main__":
     secret_store.import_from_env()
+    threading.Thread(target=look_after_update, daemon=True).start()
     log.info("Service broker starting on port 8002 (network=%s)", own_network())
     web.run_app(make_app(access.create_token()), host="0.0.0.0", port=8002, access_log=None)
