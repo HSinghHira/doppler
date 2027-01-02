@@ -64,6 +64,10 @@ class BackupTest(unittest.TestCase):
     def check(self, data, bot="main", password=PASSWORD):
         return backup.check(bot, io.BytesIO(data), password)
 
+    def confirm(self, bot):
+        checked = backup._read_manifest(backup._area(bot) / "checked") or {"id": "gone"}
+        backup.confirm(bot, checked["id"])
+
     def settings(self, bot="main"):
         rows = sql(instances.savedata_dir(bot) / "bot.db", "SELECT category || '/' || key, value FROM settings")
         return dict(rows)
@@ -155,7 +159,7 @@ class BackupTest(unittest.TestCase):
         # The dashboard keeps its connection open throughout.
         with closing(sqlite3.connect(self.root / "bot.db")) as dashboard:
             dashboard.execute("SELECT * FROM settings").fetchall()
-            backup.confirm("main")
+            self.confirm("main")
             self.assertTrue(backup.is_pending("main"))
             self.assertTrue(backup.apply_pending("main"))
             self.assertEqual(dashboard.execute("SELECT value FROM settings WHERE key = 'rate'").fetchall(), [("5",)])
@@ -167,7 +171,26 @@ class BackupTest(unittest.TestCase):
         self.assertTrue(backup.apply_pending("main"))
         self.assert_changed()
         with self.assertRaises(backup.BackupError):
-            backup.confirm("main")
+            self.confirm("main")
+
+    def test_only_what_was_seen_is_restored(self):
+        data = self.create()
+        first, second = self.check(data), self.check(data)
+        with self.assertRaisesRegex(backup.BackupError, "another one"):
+            backup.confirm("main", first["id"])
+        backup.discard("main", first["id"])  # leaves the other one alone
+        backup.confirm("main", second["id"])
+        self.assertTrue(backup.is_pending("main"))
+
+    def test_not_while_a_backup_is_made(self):
+        found = self.check(self.create())
+        with mock.patch.object(backup, "BUSY_SECONDS", 0.01), \
+                mock.patch.object(backup, "_create", side_effect=lambda *_: backup.confirm("main", found["id"])), \
+                self.assertRaises(backup.BackupBusy):
+            self.create()
+        backup.confirm("main", found["id"])
+        with self.assertRaises(backup.BackupBusy):
+            self.create()
 
     def test_restore_onto_another_version_and_bot(self):
         data = self.create()
@@ -175,7 +198,7 @@ class BackupTest(unittest.TestCase):
         sql(self.root / "bots" / ADDED / "bot.db", guild, "INSERT INTO guild_settings VALUES ('1','a','b','c')",
             "ALTER TABLE settings ADD COLUMN extra TEXT DEFAULT 'd'")
         self.check(data, ADDED)
-        backup.confirm(ADDED)
+        self.confirm(ADDED)
         self.assertTrue(backup.apply_pending(ADDED))
         db = self.root / "bots" / ADDED / "bot.db"
         self.assertEqual(sql(db, "SELECT * FROM guild_settings"), [])
@@ -190,7 +213,7 @@ class BackupTest(unittest.TestCase):
         for fail_at in (1, 2, 3):
             with self.subTest(fail_at):
                 self.check(data)
-                backup.confirm("main")
+                self.confirm("main")
                 calls = []
 
                 def move(source, target):
@@ -221,7 +244,7 @@ class BackupTest(unittest.TestCase):
             sql(self.root / "bot.db", "DELETE FROM settings WHERE key = 'k'")
             self.change_everything()
             self.check(data)
-            backup.confirm("main")
+            self.confirm("main")
             calls = []
 
             def rename(path, target):

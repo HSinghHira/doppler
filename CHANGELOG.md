@@ -127,6 +127,9 @@ much less often than the bot around it.
 
 ### Fixed
 
+- When two backups of the same bot were chosen for restoring at once, for example in two
+  tabs, confirming the first restored the second. Only the one you saw is restored now.
+- A backup and a restore of the same bot wait for each other.
 - Settings typed for one plugin but not saved were lost when another plugin was
   updated, reloaded or switched. They are kept now, marked as unsaved, and can be
   discarded; leaving the page asks first.

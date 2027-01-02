@@ -22,9 +22,16 @@ RETRY_SECONDS = 60 * 60
 _NAME = re.compile(r"^(\d{8}T\d{6}Z)\.doppler-backup$")
 _STAMP = "%Y%m%dT%H%M%SZ"
 
-# bot id -> when it last failed, and why. Forgotten on a restart, which is as
-# good a moment as any to try again.
-_failed: dict[str, tuple[float, str]] = {}
+
+def _failures() -> dict[str, list]:
+    """bot id -> when its last one failed, and why."""
+    return dashboard_data.get("failed_backups")
+
+
+def _set_failure(bot_id: str, failure: list | None) -> None:
+    others = {k: v for k, v in _failures().items() if k != bot_id}
+    if failure or len(others) != len(_failures()):
+        dashboard_data.put("failed_backups", {**others, bot_id: failure} if failure else others)
 
 
 def _zone(name: str) -> tzinfo:
@@ -41,13 +48,13 @@ def is_on() -> bool:
 def turn_on(password: str, zone: str) -> None:
     if len(password) < backup.MIN_PASSWORD_LENGTH:
         raise backup.BackupError(f"Use a password of at least {backup.MIN_PASSWORD_LENGTH} characters.")
-    _failed.clear()
+    dashboard_data.put("failed_backups", {})
     dashboard_data.put("backups", {"password": password, "timezone": zone})
 
 
 def turn_off() -> None:
     """Forget the password. The backups made so far stay."""
-    _failed.clear()
+    dashboard_data.put("failed_backups", {})
     dashboard_data.put("backups", {})
 
 
@@ -86,7 +93,8 @@ def is_due(bot_id: str, now: float | None = None) -> bool:
         return False
     if backup.is_pending(bot_id):
         return False
-    if bot_id in _failed and now - _failed[bot_id][0] < RETRY_SECONDS:
+    failed = _failures().get(bot_id)
+    if failed and now - failed[0] < RETRY_SECONDS:
         return False
     made = files(bot_id)
     return not made or _made_at(made[0]) < last_night(now, settings.get("timezone", ""))
@@ -102,17 +110,21 @@ def make(bot_id: str, bot_name: str, now: float | None = None) -> None:
         backup.create(bot_id, bot_name, dashboard_data.get("backups").get("password", ""), staging)
         staging.chmod(0o600)
         staging.rename(folder / f"{datetime.fromtimestamp(now, timezone.utc).strftime(_STAMP)}.doppler-backup")
+    except backup.BackupBusy:
+        staging.unlink(missing_ok=True)
+        raise  # not a failure: it is still due once the restore is done
     except Exception as e:
         staging.unlink(missing_ok=True)
-        _failed[bot_id] = (now, str(e) if isinstance(e, backup.BackupError) else f"{type(e).__name__}: {e}")
+        _set_failure(bot_id, [now, str(e) if isinstance(e, backup.BackupError) else f"{type(e).__name__}: {e}"])
         raise
-    _failed.pop(bot_id, None)
+    _set_failure(bot_id, None)
     for old in files(bot_id)[KEEP:]:
         old.unlink(missing_ok=True)
 
 
 def failure(bot_id: str) -> str | None:
-    return _failed[bot_id][1] if bot_id in _failed else None
+    failed = _failures().get(bot_id)
+    return failed[1] if failed else None
 
 
 def describe(bot_id: str) -> dict:

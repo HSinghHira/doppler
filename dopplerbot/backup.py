@@ -27,7 +27,9 @@ import shutil
 import sqlite3
 import struct
 import tempfile
+import threading
 import time
+import uuid
 import zipfile
 from contextlib import closing
 from pathlib import Path, PurePosixPath
@@ -54,9 +56,22 @@ _SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
 # How long an uploaded backup waits for a confirmation before it is deleted.
 CHECKED_SECONDS = 3600
 
+# How long a restore waits for a backup that is being made.
+BUSY_SECONDS = 20
+
+# One per bot, for the dashboard. The supervisor has nothing to do before a restore
+# is asked for, so keeping that apart from making a backup keeps them both apart.
+_locks: dict[str, threading.Lock] = {}
+# For what is in checked/: that it is what someone saw, until it is used.
+_checked_lock = threading.Lock()
+
 
 class BackupError(Exception):
     """Something the operator can act on; the message is shown to them."""
+
+
+class BackupBusy(BackupError):
+    """Not now, as the same bot is being restored or backed up."""
 
 
 # ------------------------------------------------------------------ encryption
@@ -204,6 +219,14 @@ def create(bot_id: str, bot_name: str, password: str, target: Path) -> None:
     if not (directory / "bot.db").exists():
         raise BackupError("This bot has no data yet.")
 
+    with _locks.setdefault(bot_id, threading.Lock()):
+        # Lasts until all files are in place.
+        if is_pending(bot_id):
+            raise BackupBusy("This bot is being restored. Try again in a moment.")
+        _create(directory, bot_name, password, target)
+
+
+def _create(directory: Path, bot_name: str, password: str, target: Path) -> None:
     with target.open("wb") as raw, tempfile.TemporaryDirectory() as scratch:
         writer = _EncryptingWriter(raw, password)
         snapshot = Path(scratch) / "snapshot.db"
@@ -281,7 +304,11 @@ def _describe(directory: Path) -> dict | None:
 
 
 def check(bot_id: str, upload, password: str) -> dict:
-    """Unpack an uploaded backup and verify it. Changes nothing about the bot."""
+    """Unpack an uploaded backup and verify it. Changes nothing about the bot.
+
+    The ``id`` in the answer is what to confirm: only the last one checked is kept,
+    which may be someone else's by then.
+    """
     area = _area(bot_id)
     area.mkdir(parents=True, exist_ok=True)
     checked = area / "checked"
@@ -313,16 +340,26 @@ def check(bot_id: str, upload, password: str) -> dict:
             manifest["plugins"] = _plugins_on(unpacked / "bot.db")
         except sqlite3.Error as e:
             raise BackupError("The settings in this backup cannot be read.") from e
+        manifest["id"] = uuid.uuid4().hex
         _write_manifest(unpacked, manifest)
+        found = {**_describe(unpacked), "id": manifest["id"]}
 
-        shutil.rmtree(checked, ignore_errors=True)
-        unpacked.rename(checked)
-    return _describe(checked)
+        with _checked_lock:
+            shutil.rmtree(checked, ignore_errors=True)
+            unpacked.rename(checked)
+    return found
 
 
-def discard(bot_id: str) -> None:
-    """Drop an uploaded backup that was not confirmed."""
-    shutil.rmtree(_area(bot_id) / "checked", ignore_errors=True)
+def _is_checked(bot_id: str, checked_id: str) -> bool:
+    manifest = _read_manifest(_area(bot_id) / "checked")
+    return manifest is not None and manifest.get("id") == checked_id
+
+
+def discard(bot_id: str, checked_id: str | None = None) -> None:
+    """Drop an uploaded backup that was not confirmed: that one, or any."""
+    with _checked_lock:
+        if checked_id is None or _is_checked(bot_id, checked_id):
+            shutil.rmtree(_area(bot_id) / "checked", ignore_errors=True)
 
 
 def forget_requests(bot_id: str) -> None:
@@ -333,17 +370,26 @@ def forget_requests(bot_id: str) -> None:
 
 def _request(bot_id: str, name: str, missing: str) -> None:
     area = _area(bot_id)
-    if (area / "pending").exists():
-        raise BackupError("A restore is already in progress.")
-    (area / "result.json").unlink(missing_ok=True)
+    lock = _locks.setdefault(bot_id, threading.Lock())
+    if not lock.acquire(timeout=BUSY_SECONDS):
+        raise BackupBusy("A backup of this bot is being made. Try again when it is done.")
     try:
-        (area / name).rename(area / "pending")
-    except FileNotFoundError:
-        raise BackupError(missing) from None
+        if (area / "pending").exists():
+            raise BackupError("A restore is already in progress.")
+        (area / "result.json").unlink(missing_ok=True)
+        try:
+            (area / name).rename(area / "pending")
+        except FileNotFoundError:
+            raise BackupError(missing) from None
+    finally:
+        lock.release()
 
 
-def confirm(bot_id: str) -> None:
-    _request(bot_id, "checked", "The uploaded backup is no longer there. Upload it again.")
+def confirm(bot_id: str, checked_id: str) -> None:
+    with _checked_lock:
+        if not _is_checked(bot_id, checked_id):
+            raise BackupError("This backup is no longer waiting, or another one was chosen since. Choose it again.")
+        _request(bot_id, "checked", "The uploaded backup is no longer there. Upload it again.")
 
 
 def undo(bot_id: str) -> None:
