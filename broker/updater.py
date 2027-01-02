@@ -334,7 +334,7 @@ def main(client) -> None:
                 change_state(phase="done", data_copied=None)
             except Exception as e:
                 log.exception("The update failed")
-                go_back(client, read_state(), f"The new version did not work: {e}")
+                go_back(client, read_state(), str(e))
     if read_state()["phase"] == "done":
         finish(client, read_state())
 

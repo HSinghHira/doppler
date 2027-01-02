@@ -38,7 +38,7 @@ function updateOffer({ kind, current, available, last }) {
                 <p class="text-xs text-gray-400 mt-1">You have ${escapeHtml(current)}.${kind === 'image' ? '' : ' To update, run <code class="text-gray-200">make update</code> in the Doppler folder on your server.'}</p>
             </div>
             ${kind === 'image' ? `<button type="button" data-act="update" data-run="update" data-version="${escapeHtml(available.version)}"
-                class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition text-sm">${failed ? 'Try again' : 'Update'}</button>` : ''}
+                class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition text-sm">${failed && last.to === available.version ? 'Try again' : 'Update'}</button>` : ''}
         </div>
         ${changes ? `<details class="text-sm text-gray-300"><summary class="text-xs font-semibold text-indigo-400">What's new</summary>
             <ul class="list-disc list-outside pl-5 space-y-2 mt-1">${changes}</ul></details>` : ''}
