@@ -19,17 +19,29 @@
             <span class="text-xs text-gray-400">{{ version }}</span>
         </div>
 
-        {% if logged_in_username %}
-        <div class="flex items-center gap-3 min-w-0">
-            {% if logged_in_avatar %}
-            <img src="{{ logged_in_avatar }}" alt="" class="w-8 h-8 rounded-full border border-[#3f4147]">
+        <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+            {% if role == 'owner' %}
+            {% for href, icon, label in [('/staff', '👥', t.staff.title), ('/history', '🕘', t.history.title)] %}
+            <a href="{{ href }}" title="{{ label }}"
+                class="nav-action bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-200">
+                <span aria-hidden="true">{{ icon }}</span><span class="sr-only sm:not-sr-only">{{ label }}</span>
+                {% if href == '/staff' %}<span id="staffWaiting" hidden class="bg-amber-500/20 text-amber-300 text-xs rounded-full px-2 py-0.5"></span>{% endif %}</a>
+            {% endfor %}
+            <button type="button" id="openAdd" title="{{ t.home.add }}"
+                class="nav-action bg-indigo-600 hover:bg-indigo-500 text-white">
+                <span class="text-lg leading-none" aria-hidden="true">+</span><span class="sr-only sm:not-sr-only">{{ t.home.add }}</span>
+            </button>
             {% endif %}
-            <span class="text-sm font-semibold text-gray-200 truncate">{{ logged_in_username }}</span>
+            {% if logged_in_username %}
+            {% if logged_in_avatar %}
+            <img src="{{ logged_in_avatar }}" alt="" class="w-8 h-8 shrink-0 rounded-full border border-[#3f4147]">
+            {% endif %}
+            <span class="hidden md:inline text-sm font-semibold text-gray-200 truncate">{{ logged_in_username }}</span>
             <a href="/auth/logout"
                 title="{{ t.main.logout }}" aria-label="{{ t.main.logout }}"
                 class="dui-icon shrink-0 rounded text-gray-400 hover:bg-[#35373c] hover:text-red-400 transition"><span class="icon icon-logout" aria-hidden="true"></span></a>
+            {% endif %}
         </div>
-        {% endif %}
     </nav>
 
     <main class="max-w-6xl mx-auto px-4 sm:px-6 pb-12 space-y-6">
@@ -38,19 +50,6 @@
                 <h1 class="text-xl font-bold text-white">{{ t.home.title }}</h1>
                 <p class="text-xs text-gray-400 mt-1">{{ t.home.description }}</p>
             </div>
-            {% if role == 'owner' %}
-            <div class="flex flex-wrap items-center gap-2">
-                <a href="/staff"
-                    class="btn inline-flex items-center gap-2 bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-200 font-semibold px-4 py-2 rounded transition text-sm">{{ t.staff.title }}
-                    <span id="staffWaiting" hidden class="bg-amber-500/20 text-amber-300 text-xs rounded-full px-2 py-0.5"></span></a>
-                <a href="/history"
-                    class="btn inline-flex items-center bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-200 font-semibold px-4 py-2 rounded transition text-sm">{{ t.history.title }}</a>
-                <button type="button" id="openAdd"
-                    class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-4 py-2 rounded transition shadow-md text-sm">
-                    {{ t.home.add }}
-                </button>
-            </div>
-            {% endif %}
         </div>
 
         <p id="homeError" role="alert"

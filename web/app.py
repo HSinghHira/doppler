@@ -31,7 +31,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 from utils.i18n import get_translations
-from web import discord_profile, public_pages
+from web import alerts, discord_profile, nightly, public_pages
 
 from dopplerbot import __version__ as DOPPLER_VERSION
 from dopplerbot import backup, history, instances, staff
@@ -106,9 +106,10 @@ async def lifespan(_app):
         await is_login_configured()
     except Exception:
         logging.exception("Could not check whether logging in is required.")
-    sampling = asyncio.create_task(sample_host())
+    tasks = [asyncio.create_task(work()) for work in (sample_host, watch_over_bots, make_nightly_backups)]
     yield
-    sampling.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 app = FastAPI(title="Bot Dashboard", dependencies=[Depends(authorize)], lifespan=lifespan)
@@ -602,6 +603,8 @@ async def list_bots(access: CurrentAccess):
         # once the gateway has answered.
         online = bool(stats.get("connected")) and stats.get("latency_ms") is not None
         guild_count = stats.get("guild_count", 0)
+        failed = [plugin["name"] for plugin in stats.get("plugins_failed", [])]
+        updates = [plugin_updates[p]["name"] for p in stats.get("plugins_on", []) if p in plugin_updates]
         client_id = await get_discord_client_id() if bot.is_main else bot.id
         return {
             "id": bot.id,
@@ -613,6 +616,9 @@ async def list_bots(access: CurrentAccess):
             "server": _server_names(stats),
             "plugins_running": stats.get("plugins_running"),
             "latency_ms": stats.get("latency_ms"),
+            # Only for those who can do something about it.
+            "failed": failed if access.at_least(MANAGER) else [],
+            "updates": updates if access.is_owner else [],
             "invite_url": _invite_url(client_id) if access.is_owner and online and not guild_count else None,
         }
 
@@ -1601,6 +1607,7 @@ async def remove_source(bot: CurrentBot, payload: SourceTrustPayload, record: Re
 async def install_plugin(bot: CurrentBot, payload: InstallPayload, record: Record):
     before = _installed(payload.plugin)
     await _call_broker("POST", "/plugins/install", payload.model_dump(), timeout=300.0)
+    plugin_updates.pop(payload.plugin, None)
     after = _installed(payload.plugin)
     versions = [m.version for m in (before, after) if m]
     record(f"{'Updated' if before else 'Installed'} {_plugin_name(payload.plugin)}",
@@ -1935,6 +1942,11 @@ async def _backup_call(function, *args):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+def _with_missing_plugins(found: dict) -> dict:
+    # A backup says which plugins were on, but does not contain their code.
+    return {**found, "missing_plugins": [p for p in found["plugins"] if not (BASE_DIR / "plugins" / p).is_dir()]}
+
+
 @bot_router.post("/api/backup")
 async def create_backup(bot: CurrentBot, payload: BackupPayload, record: Record):
     name = (await get_bot_info(bot))["global_name"]
@@ -1963,9 +1975,7 @@ async def backup_status(bot: CurrentBot):
 async def check_backup(bot: CurrentBot, file: UploadFile = File(...), password: str = Form(...)):
     """Unpack an uploaded backup and say what is in it. Nothing changes yet."""
     found = await _backup_call(backup.check, bot.id, file.file, password)
-    # A backup says which plugins were on, but does not contain their code.
-    missing = [p for p in found["plugins"] if not (BASE_DIR / "plugins" / p).is_dir()]
-    return JSONResponse({**found, "missing_plugins": missing})
+    return JSONResponse(_with_missing_plugins(found))
 
 
 @bot_router.post("/api/backup/discard")
@@ -1986,6 +1996,177 @@ async def restore_backup(bot: CurrentBot, record: Record):
 async def undo_restore(bot: CurrentBot, record: Record):
     await _backup_call(backup.undo, bot.id)
     record("Undid the last restore", bot=bot)
+    return JSONResponse({"status": "ok"})
+
+# ---------------------------------------------------------------------
+
+# NIGHTLY BACKUPS
+# For all bots at once; see web/nightly.py.
+
+class NightlyPayload(BaseModel):
+    password: str
+    timezone: str = ""
+
+
+_nightly_wanted = asyncio.Event()
+
+
+async def make_nightly_backups() -> None:
+    while True:
+        try:
+            for bot in instances.load_all():
+                if not await asyncio.to_thread(nightly.is_due, bot.id):
+                    continue
+                name = (await get_bot_info(bot))["global_name"]
+                try:
+                    await asyncio.to_thread(nightly.make, bot.id, name)
+                    logging.info("Made the nightly backup of bot %s.", bot.id)
+                except Exception:
+                    logging.exception("The nightly backup of bot %s failed", bot.id)
+        except Exception:
+            logging.exception("Could not look after the nightly backups")
+        _nightly_wanted.clear()
+        try:
+            await asyncio.wait_for(_nightly_wanted.wait(), 60)
+        except asyncio.TimeoutError:
+            pass
+
+
+@bot_router.get("/api/backup/nightly")
+async def nightly_backups(bot: CurrentBot):
+    return JSONResponse({**await asyncio.to_thread(nightly.describe, bot.id), "keep": nightly.KEEP})
+
+
+@bot_router.post("/api/backup/nightly")
+async def turn_on_nightly_backups(payload: NightlyPayload, record: Record):
+    await _backup_call(nightly.turn_on, payload.password, payload.timezone)
+    record("Turned on nightly backups, for all bots")
+    _nightly_wanted.set()
+    return JSONResponse({"status": "ok"})
+
+
+@bot_router.delete("/api/backup/nightly")
+async def turn_off_nightly_backups(record: Record):
+    await _backup_call(nightly.turn_off)
+    record("Turned off nightly backups, for all bots")
+    return JSONResponse({"status": "ok"})
+
+
+@bot_router.get("/api/backup/nightly/{name}")
+async def download_nightly_backup(bot: CurrentBot, name: str):
+    path = await asyncio.to_thread(nightly.find, bot.id, name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="This backup is no longer there.")
+    shown = (await get_bot_info(bot))["global_name"]
+    slug = re.sub(r"[^a-z0-9]+", "-", shown.lower()).strip("-") or "bot"
+    return FileResponse(path, filename=f"{slug}-{name}", media_type="application/octet-stream")
+
+
+@bot_router.post("/api/backup/nightly/{name}/check")
+async def check_nightly_backup(bot: CurrentBot, name: str):
+    return JSONResponse(_with_missing_plugins(await _backup_call(nightly.check, bot.id, name)))
+
+# ---------------------------------------------------------------------
+
+# ALERTS
+# What owners are told on Discord; see web/alerts.py. The same look at the bots
+# is where the home page's counts of updates come from.
+
+# plugin id -> { name, version } for every update on offer.
+plugin_updates: dict[str, dict] = {}
+_updates_known = False
+
+
+class AlertsPayload(BaseModel):
+    enabled: bool
+
+
+async def _find_updates() -> None:
+    try:
+        catalog = (await _call_broker("GET", "/catalog?cached=1")).get("plugins", [])
+    except HTTPException:
+        return  # as far as we know, nothing changed
+    found = {entry["id"]: {"name": str(entry.get("name") or entry["id"]), "version": str(entry["update"]["version"])}
+             for entry in catalog if entry.get("update") and not entry["update"].get("needs_api")}
+    global _updates_known
+    _updates_known = True
+    plugin_updates.clear()
+    plugin_updates.update(found)
+
+
+async def _look_at_bots() -> tuple[dict[str, str], set[str], dict[str, str]]:
+    """What is wrong, what could not be looked at, and what is fine again."""
+    bots = instances.load_all()
+    answers = await asyncio.gather(*(_bot_stats(b) if b.enabled else asyncio.sleep(0) for b in bots))
+    problems, unknown, better = {}, set() if _updates_known else {"update:"}, {}
+    for bot, stats in zip(bots, answers):
+        name = alerts.plain((await get_bot_info(bot))["global_name"], 60)
+        if error := nightly.failure(bot.id):
+            problems[f"backup:{bot.id}"] = f"💾 The nightly backup of {name} failed: {alerts.plain(error)}"
+        if not bot.enabled:
+            continue
+        if not stats or not stats.get("connected") or stats.get("latency_ms") is None:
+            problems[f"offline:{bot.id}"] = f"🔴 {name} is offline. Its log in the dashboard says why."
+            unknown.add(f"failed:{bot.id}:")
+            continue
+        better[f"offline:{bot.id}"] = f"🟢 {name} is online again."
+        for plugin in stats.get("plugins_failed", []):
+            problems[f"failed:{bot.id}:{plugin['id']}"] = (
+                f"⚠️ The plugin {alerts.plain(plugin['name'], 60)} does not work on {name}: {alerts.plain(plugin['error'])}")
+    for plugin_id, update in plugin_updates.items():
+        problems[f"update:{plugin_id}:{update['version']}"] = (
+            f"⬆️ {alerts.plain(update['name'], 60)} can be updated to version {alerts.plain(update['version'], 30)}.")
+    return problems, unknown, better
+
+
+async def _tell_owners(lines: list[str]) -> bool:
+    """False if it should be tried again."""
+    token, results = await bot_token(MAIN_BOT), []
+    for user_id in alerts.recipients():
+        # None means that nobody can tell right now, which is when alerts matter.
+        if await ask_if_admin(user_id) is False:
+            alerts.set_recipient(user_id, False)
+            continue
+        results.append(await alerts.send(token, user_id, "\n".join(lines)))
+    return not results or any(r is not None for r in results)
+
+
+async def watch_over_bots() -> None:
+    watch = alerts.Watch()
+    while True:
+        try:
+            await _find_updates()
+            if alerts.recipients():
+                lines, told = watch.news(*await _look_at_bots())
+                if not lines or await _tell_owners(lines):
+                    watch.said(told)
+        except Exception:
+            logging.exception("Could not look after the bots")
+        await asyncio.sleep(60)
+
+
+@app.get("/api/alerts")
+async def get_alerts(request: Request):
+    person = signed_in_person(request)
+    return JSONResponse({"on": bool(person) and person["id"] in alerts.recipients()})
+
+
+@app.post("/api/alerts")
+async def set_alerts(request: Request, payload: AlertsPayload, record: Record):
+    """Turn alerts on or off for whoever asks. Nobody can do it for someone else."""
+    person = signed_in_person(request)
+    if person is None:
+        raise HTTPException(status_code=400, detail="Sign in with Discord first, so that the bot knows who to write to.")
+    if payload.enabled:
+        sent = await alerts.send(await bot_token(MAIN_BOT), person["id"],
+                                 "🔔 Alerts are on. I will write to you here when something needs your attention.")
+        if sent is None:
+            raise HTTPException(status_code=502, detail="Could not reach Discord. Try again in a moment.")
+        if not sent:
+            raise HTTPException(status_code=409, detail="Discord did not let the main bot write to you. In its server's "
+                                                        "Privacy Settings, allow direct messages, then try again.")
+    alerts.set_recipient(person["id"], payload.enabled)
+    record(f"Turned {'on' if payload.enabled else 'off'} Discord alerts for themselves")
     return JSONResponse({"status": "ok"})
 
 # ---------------------------------------------------------------------

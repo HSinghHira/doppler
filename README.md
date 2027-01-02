@@ -18,6 +18,7 @@ Doppler is a self-hosted, open-source Discord bot with a web dashboard for confi
 - [Public pages](#public-pages)
 - [Activity](#activity)
 - [Backup and restore](#backup-and-restore)
+- [Alerts](#alerts)
 - [Configuration](#configuration)
 - [Common commands](#common-commands)
 - [Writing a plugin](documentation.md) — the API reference
@@ -83,10 +84,10 @@ is how the music and embed pages get there.
 ![The home page: a card for each bot with its status, server and buttons, and links to Staff and Activity](docs/home-page.png)
 
 The dashboard opens on a list of your bots. Each card shows whether the bot is
-online, which server it is in and how many plugins are running, with buttons to
-start, restart, stop or open it. Bots you added can also be removed here.
+online, which server it is in, how many plugins are running, and which failed or can
+be updated, with buttons to start, restart, stop or open it. Bots you added can also be removed here.
 
-**Add a bot**, **Staff** and **Activity** are at the top, for owners only. A count
+**Staff**, **Activity** and **Add a bot** are in the top bar, for owners only. A count
 next to **Staff** says how many people are waiting for approval.
 
 ### A bot's pages
@@ -95,8 +96,9 @@ Opening a bot shows its own sidebar:
 
 | | |
 |---|---|
+| **The bot's name** | Lists your other bots. Below it are the bot's status and, for owners, Start, Restart and Stop |
 | **Server** | Chooses which server you are looking at. Only there when the bot is in several |
-| **Stats** | Status, uptime, latency, and the host's CPU and RAM over the last hour. Owners also get Restart and Stop, the live log with a search and an errors-only view, and the diagnostics download |
+| **Stats** | Status, uptime, latency, and the host's CPU and RAM over the last hour. Owners also get the live log with a search and an errors-only view, and the diagnostics download |
 | **Plugins** | **Installed** turns plugins on and off and holds their settings, **Browse** installs new ones, and **Sources** lists where they come from |
 | **Settings** | The bot itself; see [below](#settings) |
 | **Activity** | The [activity history](#activity) of this bot |
@@ -433,6 +435,25 @@ Each bot has a **Backup** section under Settings.
 - A backup can be restored onto a different bot or install, for example to move
   to another server. Channel and role settings still name the old Discord
   server's channels and roles unless the bot is in the same one.
+- **Nightly backups** makes one of every bot at 3 AM, in the time zone of whoever
+  turned it on, and keeps the last 7 of each. One that was missed is made as soon as
+  Doppler runs again. They can be downloaded or restored from the same page.
+- Doppler has to remember the password for those. It and the files are in
+  `dashboard-data/`, which the bot container is not given, so plugins cannot read them.
+  They are on the same disk as the bot, though: download one now and then.
+
+## Alerts
+
+**Alerts on Discord**, under Settings → Main Settings, has the main bot send you a
+direct message when a bot is offline for three minutes (and when it is back), a plugin
+does not work, a plugin can be updated, or a nightly backup failed.
+
+- It is about all bots, and off until you turn it on. Each owner does so for
+  themselves, and stops getting them when they are no longer an administrator.
+- The dashboard sends the messages, so they also come while the bot itself is offline.
+  They do not when the whole server or its internet connection is down.
+- Discord has to allow it: you share a server with the main bot and accept direct
+  messages from its members.
 
 ## Configuration
 

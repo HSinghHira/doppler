@@ -8,6 +8,14 @@ much less often than the bot around it.
 
 ### Added
 
+- Alerts on Discord, under Settings → Main Settings. The main bot sends you a direct
+  message when a bot is offline for three minutes, a plugin does not work, a plugin
+  can be updated or a nightly backup fails. Off by default, for each owner separately.
+- Nightly backups of every bot, under Settings → Backup, of which the last 7 are kept.
+  They are in the new folder `dashboard-data/`, which the bot and its plugins cannot
+  see. Off until an owner chooses a password.
+- The home page says on each bot's card how many plugins failed or can be updated.
+- A click on the bot's name in the sidebar lists the other bots.
 - Search and filters above both plugin lists, and an **Update all** button once two or
   more plugins can be updated. It goes through them one by one.
 - Graphs of the host's CPU and memory over the last hour on the Stats page. They are
@@ -86,6 +94,9 @@ much less often than the bot around it.
 
 ### Changed
 
+- A bot's status and its Start, Restart and Stop buttons are in the sidebar, so they
+  are there on every page. Staff, Activity and Add a bot moved to the home page's top
+  bar. Stopping a bot asks first.
 - Installing a plugin turns its button into a spinner, then a green ✓, then
   **Uninstall**, in the same place. Updating, reloading and uninstalling show the ✓
   too, and a button whose action failed shakes, also on plugin pages that use

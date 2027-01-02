@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from dopplerbot import backup, instances, staff  # noqa: E402
-from web import app as web  # noqa: E402
+from web import app as web, dashboard_data  # noqa: E402
 
 BOSS, HELPER = "100000000000000001", "100000000000000002"
 ADDED = "123456789012345678"
@@ -90,6 +90,7 @@ class DashboardTest(unittest.TestCase):
         for patch in (
             mock.patch.object(instances, "SAVEDATA_ROOT", Path(temp.name)),
             mock.patch.object(instances, "REGISTRY_FILE", Path(temp.name) / "bots.json"),
+            mock.patch.object(dashboard_data, "ROOT", Path(temp.name) / "dashboard-data"),
             mock.patch.object(web, "is_login_configured", mock.AsyncMock(return_value=True)),
             mock.patch.object(web, "is_setup_complete", return_value=True),
             mock.patch.object(web, "get_discord_client_id", mock.AsyncMock(return_value="1")),
@@ -240,6 +241,8 @@ class StaffTest(DashboardTest):
     def test_owner_only_requests_are_refused(self):
         manager = self.staff_member("manager")
         for method, path in (
+            ("GET", "/api/alerts"), ("POST", "/api/alerts"), ("GET", "/api/backup/nightly"),
+            ("POST", "/api/backup/nightly"), ("GET", "/api/backup/nightly/x"), ("DELETE", "/api/backup/nightly"),
             ("GET", "/api/settings/Main"), ("GET", "/api/settings/system"), ("POST", "/api/settings/system"),
             ("POST", "/api/save-settings"), ("GET", "/api/diagnostics"), ("GET", "/api/providers"),
             ("POST", "/api/plugins/install"), ("POST", "/api/plugins/sources/trust"), ("POST", "/api/plugins/reload"),
@@ -248,7 +251,7 @@ class StaffTest(DashboardTest):
             ("GET", "/api/staff"), ("POST", f"/api/staff/{HELPER}"), ("POST", "/api/staff/open"),
         ):
             for prefix in ("", "/bots/main"):
-                if prefix and path.startswith(("/api/bots", "/api/staff")):
+                if prefix and path.startswith(("/api/bots", "/api/staff", "/api/alerts")):
                     continue
                 res = manager.request(method, prefix + path, json={})
                 self.assertEqual(res.status_code, 403, (method, prefix + path))
