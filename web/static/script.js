@@ -458,11 +458,11 @@ async function confirmRestore(found, confirmed = () => {}) {
         action: 'Restore',
         danger: true,
     })) {
-        await api('POST', BOT_BASE + '/api/backup/discard');
+        await api('POST', BOT_BASE + '/api/backup/discard', { id: found.id });
         return;
     }
 
-    await api('POST', BOT_BASE + '/api/backup/restore');
+    await api('POST', BOT_BASE + '/api/backup/restore', { id: found.id });
     confirmed();
     await finishRestore('Backup restored. The bot is starting again.');
 }

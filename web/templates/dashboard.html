@@ -63,6 +63,12 @@
                 <span id="botSwitcherIcon" hidden class="nav-chevron text-gray-400" aria-hidden="true">▶</span>
             </button>
             <nav id="botList" hidden aria-label="{{ t.nav.other_bots }}" class="bot-list"></nav>
+            <template id="botListRow">
+                <a class="nav-link">
+                    <span data-dot aria-hidden="true" class="shrink-0 w-2.5 h-2.5 rounded-full"></span>
+                    <span><span data-name></span><span data-state class="sr-only"></span></span>
+                </a>
+            </template>
             <div class="flex items-center justify-between gap-2 pl-3 min-h-[2.25rem]">
                 <span class="flex items-center gap-2 min-w-0 text-xs font-semibold text-gray-300">
                     <span data-status-dot class="shrink-0 w-2.5 h-2.5 rounded-full bg-gray-500" aria-hidden="true"></span>
@@ -587,6 +593,17 @@
                     </div>
                     <p id="nightlyError" role="status" class="field-error"></p>
                     <ul id="nightlyList" class="space-y-2 empty:hidden"></ul>
+                    <template id="nightlyRow">
+                        <li class="flex flex-wrap items-center justify-between gap-3 bg-[#1e1f22] p-3 rounded-lg border border-[#3f4147]">
+                            <span class="text-sm text-gray-200"><span data-made></span> <span data-size class="text-xs text-gray-400"></span></span>
+                            <span class="flex items-center gap-2">
+                                <a download class="btn inline-flex items-center text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:underline px-2">{{ t.settings.nightly.download }}</a>
+                                <button type="button" data-run="restore"
+                                    class="bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-3 py-1.5 rounded transition text-xs">{{ t.settings.nightly.restore }}</button>
+                            </span>
+                        </li>
+                    </template>
+                    <template id="nightlyBusy"><li class="text-xs text-gray-400"><span class="dui-busy"></span>{{ t.settings.nightly.first }}</li></template>
                 </section>
 
                 <form onsubmit="restoreBackup(event)"

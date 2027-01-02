@@ -143,6 +143,9 @@
             "undo": "↩ Undo restore"
         },
         "nightly": {
+            "download": "Download",
+            "restore": "Restore",
+            "first": "Making the first one...",
             "title": "Nightly backups",
             "description": "Makes a backup of every bot each night at 3 AM, and keeps the last 7 of each on this server.",
             "password": "Password for the files",

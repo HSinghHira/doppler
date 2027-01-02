@@ -23,11 +23,15 @@ async function loadBotList() {
     const others = bots.filter(bot => bot.id !== BOT_ID);
     $('botSwitcher').disabled = !others.length;
     $('botSwitcherIcon').hidden = !others.length;
-    $('botList').innerHTML = others.map(bot => `
-        <a href="${addressOn(bot.id)}" data-bot="${bot.id}" class="nav-link">
-            <span aria-hidden="true" class="shrink-0 w-2.5 h-2.5 rounded-full ${BOT_DOTS[bot.status]}"></span>
-            <span>${escapeHtml(bot.name)}<span class="sr-only"> (${bot.status})</span></span>
-        </a>`).join('');
+    $('botList').replaceChildren(...others.map(bot => {
+        const row = $('botListRow').content.firstElementChild.cloneNode(true);
+        row.href = addressOn(bot.id);
+        row.dataset.bot = bot.id;
+        row.querySelector('[data-dot]').classList.add(BOT_DOTS[bot.status]);
+        row.querySelector('[data-name]').textContent = bot.name;
+        row.querySelector('[data-state]').textContent = ` (${bot.status})`;
+        return row;
+    }));
 }
 
 function initSwitcher() {

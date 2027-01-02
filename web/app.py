@@ -1978,16 +1978,20 @@ async def check_backup(bot: CurrentBot, file: UploadFile = File(...), password: 
     return JSONResponse(_with_missing_plugins(found))
 
 
+class CheckedBackup(BaseModel):
+    id: str
+
+
 @bot_router.post("/api/backup/discard")
-async def discard_backup(bot: CurrentBot):
-    await _backup_call(backup.discard, bot.id)
+async def discard_backup(bot: CurrentBot, payload: CheckedBackup):
+    await _backup_call(backup.discard, bot.id, payload.id)
     return JSONResponse({"status": "ok"})
 
 
 @bot_router.post("/api/backup/restore")
-async def restore_backup(bot: CurrentBot, record: Record):
+async def restore_backup(bot: CurrentBot, payload: CheckedBackup, record: Record):
     """Hand the checked backup to the supervisor, which restarts the bot on it."""
-    await _backup_call(backup.confirm, bot.id)
+    await _backup_call(backup.confirm, bot.id, payload.id)
     record("Restored a backup", bot=bot)
     return JSONResponse({"status": "ok"})
 
@@ -2021,6 +2025,8 @@ async def make_nightly_backups() -> None:
                 try:
                     await asyncio.to_thread(nightly.make, bot.id, name)
                     logging.info("Made the nightly backup of bot %s.", bot.id)
+                except backup.BackupBusy:
+                    pass  # it is being restored; still due in a minute
                 except Exception:
                     logging.exception("The nightly backup of bot %s failed", bot.id)
         except Exception:
@@ -2087,7 +2093,9 @@ async def _find_updates() -> None:
     except HTTPException:
         return  # as far as we know, nothing changed
     found = {entry["id"]: {"name": str(entry.get("name") or entry["id"]), "version": str(entry["update"]["version"])}
-             for entry in catalog if entry.get("update") and not entry["update"].get("needs_api")}
+             for entry in catalog if entry.get("update") and not entry["update"].get("needs_api")
+             # It may have been installed while the catalog was on its way.
+             and (now := _installed(entry["id"])) and now.version != str(entry["update"]["version"])}
     global _updates_known
     _updates_known = True
     plugin_updates.clear()
@@ -2101,8 +2109,9 @@ async def _look_at_bots() -> tuple[dict[str, str], set[str], dict[str, str]]:
     problems, unknown, better = {}, set() if _updates_known else {"update:"}, {}
     for bot, stats in zip(bots, answers):
         name = alerts.plain((await get_bot_info(bot))["global_name"], 60)
-        if error := nightly.failure(bot.id):
-            problems[f"backup:{bot.id}"] = f"💾 The nightly backup of {name} failed: {alerts.plain(error)}"
+        if nightly.failure(bot.id):
+            problems[f"backup:{bot.id}"] = (
+                f"💾 The nightly backup of {name} failed. Settings → Backup in the dashboard says why.")
         if not bot.enabled:
             continue
         if not stats or not stats.get("connected") or stats.get("latency_ms") is None:
@@ -2110,25 +2119,25 @@ async def _look_at_bots() -> tuple[dict[str, str], set[str], dict[str, str]]:
             unknown.add(f"failed:{bot.id}:")
             continue
         better[f"offline:{bot.id}"] = f"🟢 {name} is online again."
+        # Without the error itself, which may quote a key or an address.
         for plugin in stats.get("plugins_failed", []):
             problems[f"failed:{bot.id}:{plugin['id']}"] = (
-                f"⚠️ The plugin {alerts.plain(plugin['name'], 60)} does not work on {name}: {alerts.plain(plugin['error'])}")
+                f"⚠️ The plugin {alerts.plain(plugin['name'], 60)} does not work on {name}. The dashboard says why.")
     for plugin_id, update in plugin_updates.items():
         problems[f"update:{plugin_id}:{update['version']}"] = (
             f"⬆️ {alerts.plain(update['name'], 60)} can be updated to version {alerts.plain(update['version'], 30)}.")
     return problems, unknown, better
 
 
-async def _tell_owners(lines: list[str]) -> bool:
-    """False if it should be tried again."""
-    token, results = await bot_token(MAIN_BOT), []
+async def _tell_owners(watch: alerts.Watch) -> None:
+    problems, unknown, better = await _look_at_bots()
+    ripe, token = watch.look(problems), await bot_token(MAIN_BOT)
     for user_id in alerts.recipients():
         # None means that nobody can tell right now, which is when alerts matter.
         if await ask_if_admin(user_id) is False:
             alerts.set_recipient(user_id, False)
-            continue
-        results.append(await alerts.send(token, user_id, "\n".join(lines)))
-    return not results or any(r is not None for r in results)
+        else:
+            await watch.tell(token, user_id, problems, ripe, unknown, better)
 
 
 async def watch_over_bots() -> None:
@@ -2137,9 +2146,7 @@ async def watch_over_bots() -> None:
         try:
             await _find_updates()
             if alerts.recipients():
-                lines, told = watch.news(*await _look_at_bots())
-                if not lines or await _tell_owners(lines):
-                    watch.said(told)
+                await _tell_owners(watch)
         except Exception:
             logging.exception("Could not look after the bots")
         await asyncio.sleep(60)

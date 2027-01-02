@@ -34,20 +34,20 @@ async function loadNightly() {
     $('nightlyForm').hidden = data.on;
     $('nightlyOn').hidden = !data.on;
     $('nightlyError').textContent = data.on && data.error ? `The last one failed: ${data.error} It is tried again every hour.` : '';
-    $('nightlyList').innerHTML = data.files.map(file => `
-        <li class="flex flex-wrap items-center justify-between gap-3 bg-[#1e1f22] p-3 rounded-lg border border-[#3f4147]">
-            <span class="text-sm text-gray-200">${formatDate(file.created_at)} <span class="text-xs text-gray-400">· ${fileSize(file.size)}</span></span>
-            <span class="flex items-center gap-2">
-                <a href="${BOT_BASE}/api/backup/nightly/${file.name}" download
-                    class="btn inline-flex items-center text-xs font-semibold text-indigo-400 hover:text-indigo-300 hover:underline px-2">Download</a>
-                <button type="button" data-run="restore" data-act="${file.name}" onclick="restoreNightly('${file.name}', this)"
-                    class="bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-3 py-1.5 rounded transition text-xs">Restore</button>
-            </span>
-        </li>`).join('');
+    $('nightlyList').replaceChildren(...data.files.map(file => {
+        const row = $('nightlyRow').content.firstElementChild.cloneNode(true);
+        row.querySelector('[data-made]').textContent = formatDate(file.created_at);
+        row.querySelector('[data-size]').textContent = `· ${fileSize(file.size)}`;
+        row.querySelector('a').href = `${BOT_BASE}/api/backup/nightly/${encodeURIComponent(file.name)}`;
+        const button = row.querySelector('button');
+        button.dataset.act = file.name;
+        button.addEventListener('click', () => restoreNightly(file.name, button));
+        return row;
+    }));
     DopplerUI.restore();
     // The first one is made as soon as they are turned on.
     if (data.on && !data.error && !data.files.length && !$('form-settings-Backup').classList.contains('hidden')) {
-        $('nightlyList').innerHTML = '<li class="text-xs text-gray-400"><span class="dui-busy"></span>Making the first one...</li>';
+        $('nightlyList').replaceChildren($('nightlyBusy').content.cloneNode(true));
         nightlyTimer = setTimeout(loadNightly, 2000);
     }
 }
@@ -80,6 +80,6 @@ async function turnOffNightly(button) {
 
 function restoreNightly(name, button) {
     DopplerUI.run(button, async () => {
-        await confirmRestore(await api('POST', `${BOT_BASE}/api/backup/nightly/${name}/check`));
+        await confirmRestore(await api('POST', `${BOT_BASE}/api/backup/nightly/${encodeURIComponent(name)}/check`));
     }, { busy: 'Checking...' });
 }

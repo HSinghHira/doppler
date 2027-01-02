@@ -31,7 +31,6 @@ def at(text):
 class NightlyTest(DashboardTest):
     def setUp(self):
         super().setUp()
-        nightly._failed.clear()
         folder = instances.savedata_dir("main")
         folder.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(folder / "bot.db")) as db:
@@ -71,12 +70,27 @@ class NightlyTest(DashboardTest):
         nightly.turn_on(PASSWORD, "UTC")
         nightly.make("main", "Bot", at("2027-01-01T03:00:00"))
         now = at("2027-01-02T03:00:00")
-        with mock.patch.object(backup, "create", side_effect=OSError("disk full")), self.assertRaises(OSError):
+
+        def create(bot_id, name, password, target, error=OSError("disk full")):
+            target.write_text("half of it")
+            raise error
+
+        with mock.patch.object(backup, "create", create), self.assertRaises(OSError):
             nightly.make("main", "Bot", now)
+        self.assertIn("disk full", (dashboard_data.ROOT / "settings.json").read_text())  # for after a restart
         self.assertEqual(nightly.failure("main"), "OSError: disk full")
         self.assertEqual([p.name for p in nightly._folder("main").iterdir()], ["20270101T030000Z.doppler-backup"])
         self.assertFalse(nightly.is_due("main", now + 60))
         self.assertTrue(nightly.is_due("main", now + 3600))
+        nightly.make("main", "Bot", now + 3600)
+        self.assertIsNone(nightly.failure("main"))
+
+    def test_one_during_a_restore_is_only_later(self):
+        nightly.turn_on(PASSWORD, "UTC")
+        with mock.patch.object(backup, "is_pending", return_value=True), self.assertRaises(backup.BackupBusy):
+            nightly.make("main", "Bot")
+        self.assertIsNone(nightly.failure("main"))
+        self.assertTrue(nightly.is_due("main"))
 
     def test_through_the_dashboard(self):
         boss = self.login(BOSS)
@@ -96,6 +110,9 @@ class NightlyTest(DashboardTest):
 
         found = boss.post(f"{url}/{name}/check").json()
         self.assertEqual((found["plugins"], found["missing_plugins"]), (["tickets"], ["tickets"]))
+        self.assertEqual(boss.post("/bots/main/api/backup/restore", json={"id": "another"}).status_code, 400)
+        self.assertEqual(boss.post("/bots/main/api/backup/restore", json={"id": found["id"]}).status_code, 200)
+        backup.forget_requests("main")
         nightly.turn_on("another password", "UTC")
         self.assertIn("another password", boss.post(f"{url}/{name}/check").json()["detail"])
         self.assertEqual(boss.delete(url).status_code, 200)
@@ -119,13 +136,16 @@ class WatchTest(DashboardTest):
         self.watch = alerts.Watch()
         self.now = 1000.0
 
-    def look(self, problems, unknown=(), after=0, arrives=True):
+    def look(self, problems, unknown=(), after=0, arrives=True, who=BOSS):
         self.now += after
-        lines, told = self.watch.news(
-            {key: key for key in problems}, set(unknown), {"offline:main": "online again"}, self.now)
-        if arrives:
-            self.watch.said(told)
-        return lines
+        if who not in alerts.recipients():
+            alerts.set_recipient(who, True)
+        problems = problems if isinstance(problems, dict) else {key: key for key in problems}
+        with mock.patch.object(alerts, "send", mock.AsyncMock(
+                side_effect=arrives if isinstance(arrives, list) else None, return_value=arrives)) as self.send:
+            asyncio.run(self.watch.tell("T", who, problems, self.watch.look(problems, self.now), set(unknown),
+                                        {"offline:main": "online again"}, self.now))
+        return [line for call in self.send.await_args_list for line in call.args[2].split("\n")]
 
     def test_it_is_said_once_and_not_too_soon(self):
         offline = ["offline:main"]
@@ -141,9 +161,30 @@ class WatchTest(DashboardTest):
         self.assertEqual(self.look([], after=60), [])
 
     def test_what_did_not_arrive_is_said_again(self):
-        self.assertEqual(self.look(["update:x:2"], arrives=False), ["update:x:2"])
-        self.assertEqual(self.look(["update:x:2"]), ["update:x:2"])
+        self.assertEqual(self.look(["update:x:2"], arrives=None), ["update:x:2"])
+        nonce = self.send.await_args.args[3]
+        # Perhaps it did, so it is the same message again, and the new one is another.
+        self.assertEqual(self.look(["update:x:2", "update:y:1"]), ["update:x:2", "update:y:1"])
+        self.assertEqual([call.args[3] == nonce for call in self.send.await_args_list], [True, False])
         self.assertEqual(self.look(["update:x:3"]), ["update:x:3"])
+
+    def test_each_person_is_told(self):
+        self.assertEqual(self.look(["update:x:2"]), ["update:x:2"])
+        self.assertEqual(self.look(["update:x:2"], who=HELPER), ["update:x:2"])  # turned it on later
+        self.assertEqual(self.look(["update:x:3"], who=HELPER, arrives=False), ["update:x:3"])
+        self.assertEqual(self.look(["update:x:3"], who=HELPER, after=60), [])  # refused: not every minute
+        self.assertEqual(self.look(["update:x:3"]), ["update:x:3"])
+        self.assertEqual(self.look(["update:x:3"], who=HELPER, after=3600), ["update:x:3"])
+        alerts.set_recipient(HELPER, False)
+        self.assertEqual(self.look(["update:x:3"], who=HELPER), ["update:x:3"])
+
+    def test_many_are_divided(self):
+        many = {f"update:p{n}:1": f"{n} " + "x" * 300 for n in range(10)}
+        lines = self.look(many, arrives=[True, None])
+        self.assertTrue(all(len(call.args[2]) <= 2000 for call in self.send.await_args_list))
+        rest = self.look(many)
+        self.assertEqual(self.look(many), [])
+        self.assertEqual(list(dict.fromkeys(lines + rest)), list(many.values()))
 
     def test_what_cannot_be_looked_at_is_not_over(self):
         failed = ["failed:main:music"]
@@ -169,16 +210,27 @@ class WatchTest(DashboardTest):
     def test_who_is_told(self):
         alerts.set_recipient(BOSS, True)
         alerts.set_recipient(HELPER, True)  # not an administrator any more
-        with mock.patch.object(alerts, "send", mock.AsyncMock(return_value=None)) as send:
-            self.assertFalse(asyncio.run(web._tell_owners(["x"])))
-        send.assert_awaited_once()
-        self.assertEqual(alerts.recipients(), [BOSS])
-        self.bot_is_up = False
-        with mock.patch.object(alerts, "send", mock.AsyncMock(return_value=True)):
-            self.assertTrue(asyncio.run(web._tell_owners(["x"])))
+        with mock.patch.object(alerts, "send", mock.AsyncMock(return_value=True)) as send, \
+                mock.patch.object(web, "_look_at_bots", mock.AsyncMock(return_value=({"update:x:2": "x"}, set(), {}))):
+            asyncio.run(web._tell_owners(alerts.Watch()))
+            self.assertEqual([call.args[1] for call in send.await_args_list], [BOSS])
+            self.assertEqual(alerts.recipients(), [BOSS])
+            self.bot_is_up = False  # which is when it matters
+            alerts.save_told(BOSS, set())
+            asyncio.run(web._tell_owners(alerts.Watch()))
+            self.assertEqual(send.await_count, 2)
+
+    def test_an_update_that_was_just_installed(self):
+        entry = {"id": "tickets", "name": "Tickets", "update": {"version": "2.0"}}
+        for version, found in (("1.0", ["tickets"]), ("2.0", []), (None, [])):
+            with mock.patch.object(web, "_call_broker", mock.AsyncMock(return_value={"plugins": [entry]})), \
+                    mock.patch.object(web, "_installed", return_value=version and mock.Mock(version=version)), \
+                    mock.patch.dict(web.plugin_updates), mock.patch.object(web, "_updates_known", False):
+                asyncio.run(web._find_updates())
+                self.assertEqual(list(web.plugin_updates), found, version)
 
     STATS = {"connected": True, "latency_ms": 40, "plugins_on": ["tickets", "music"],
-             "plugins_failed": [{"id": "music", "name": "Music", "error": "Error: `no`\n@everyone"}]}
+             "plugins_failed": [{"id": "music", "name": "Mu`sic\n@everyone", "error": "Error: key=SECRET"}]}
 
     def test_what_is_looked_at(self):
         with mock.patch.dict(web.plugin_updates, {"tickets": {"name": "Tickets", "version": "2.0"}}), \
@@ -186,7 +238,7 @@ class WatchTest(DashboardTest):
             with mock.patch.object(web, "_bot_stats", mock.AsyncMock(return_value=self.STATS)):
                 problems, unknown, _ = asyncio.run(web._look_at_bots())
             self.assertEqual(problems, {
-                "failed:main:music": "⚠️ The plugin `Music` does not work on `Bot`: `Error: 'no' @everyone`",
+                "failed:main:music": "⚠️ The plugin `Mu'sic @everyone` does not work on `Bot`. The dashboard says why.",
                 "update:tickets:2.0": "⬆️ `Tickets` can be updated to version `2.0`."})
             self.assertEqual(unknown, set())
             problems, unknown, _ = asyncio.run(web._look_at_bots())
@@ -206,7 +258,7 @@ class WatchTest(DashboardTest):
                 staff.allow(HELPER, role, ["main"], [])
                 seen[role] = helper.get("/api/bots").json()["bots"][0]
         self.assertEqual({role: (bot["failed"], bot["updates"]) for role, bot in seen.items()}, {
-            "owner": (["Music"], ["Tickets"]), "manager": (["Music"], []), "moderator": ([], [])})
+            "owner": (["Mu`sic\n@everyone"], ["Tickets"]), "manager": (["Mu`sic\n@everyone"], []), "moderator": ([], [])})
 
     def test_a_message(self):
         sent = []
@@ -222,11 +274,11 @@ class WatchTest(DashboardTest):
         with mock.patch.object(alerts.httpx, "AsyncClient", Discord):
             for status, arrived in ((200, True), (403, False), (429, None), (500, None)):
                 Discord.status = status
-                self.assertEqual(asyncio.run(alerts.send("T", BOSS, "x" * 5000)), arrived)
+                self.assertEqual(asyncio.run(alerts.send("T", BOSS, "x", "N")), arrived)
         self.assertEqual(sent[0][1], {"recipient_id": BOSS})
         self.assertTrue(sent[1][0].endswith("/channels/9/messages"))
         self.assertEqual(sent[1][1]["allowed_mentions"], {"parse": []})
-        self.assertLessEqual(len(sent[1][1]["content"]), 2000)
+        self.assertEqual((sent[1][1]["nonce"], sent[1][1]["enforce_nonce"]), ("N", True))
 
 
 if __name__ == "__main__":
