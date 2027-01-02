@@ -513,7 +513,7 @@ function renderPluginField(pluginId, field, value) {
                     value="${escapeHtml(value)}" autocomplete="off"
                     class="${base.replace('w-full', 'flex-1 min-w-0')} font-mono">
                 <button type="button" data-reveal="${inputId}" aria-label="Show or hide ${escapeHtml(field.label)}"
-                    class="shrink-0 w-16 rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-xs font-semibold text-gray-300 transition">Show</button>
+                    title="Show" class="dui-icon shrink-0 w-11 rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-gray-300 transition"><span class="icon icon-show" aria-hidden="true"></span></button>
             </div>`;
             break;
 
@@ -912,12 +912,13 @@ function renderPluginCard(plugin) {
                 ${IS_OWNER && plugin.installed_from !== 'local' && !elsewhere ? `
                 <button type="button" onclick="uninstallPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="uninstall"
                     title="Remove this plugin's files" aria-label="Uninstall ${escapeHtml(plugin.name)}"
-                    class="bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white px-3 py-1.5 rounded transition text-xs font-semibold">
-                    🗑
+                    class="dui-icon bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white rounded transition">
+                    <span class="icon icon-remove" aria-hidden="true"></span>
                 </button>` : ''}
                 ${elsewhere || !IS_OWNER ? '' : `<button type="button" onclick="reloadPlugin('${plugin.id}', this)" data-run="plugin:${plugin.id}" data-act="reload" title="Reload this plugin's code without restarting the bot"
-                    class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
-                    ♻️ Reload
+                    aria-label="Reload ${escapeHtml(plugin.name)}"
+                    class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition">
+                    <span class="icon icon-restart" aria-hidden="true"></span>
                 </button>`}
                 ${elsewhere && !(plugin.per_server && plugin.enabled) ? '' : `
                 <input type="checkbox" ${switchedOn ? 'checked' : ''} class="switch"
@@ -1169,8 +1170,9 @@ function renderCatalogEntry(entry) {
     const action = entry.installed
         ? `${reinstall}
            <button type="button" onclick="uninstallPlugin('${entry.id}', this)" data-run="plugin:${entry.id}" data-act="uninstall"
-               class="bg-red-600/80 hover:bg-red-600 text-white px-3 py-1.5 rounded transition text-xs font-semibold">
-               🗑 Uninstall
+               title="Uninstall" aria-label="Uninstall ${escapeHtml(entry.name || entry.id)}"
+               class="dui-icon bg-red-600/80 hover:bg-red-600 text-white rounded transition">
+               <span class="icon icon-remove" aria-hidden="true"></span>
            </button>`
         : `<button type="button" onclick="installPlugin(${jsArg(entry.source)}, '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${escapeHtml(entry.source)}"
                class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
@@ -1309,8 +1311,9 @@ function renderSourceRow(source, installedCount) {
                     data-run="source:${escapeHtml(source.name)}" data-act="trust" onchange="setSourceTrust(${jsArg(source.name)}, this)">
             </label>
             <button type="button" onclick="removePluginSource(${jsArg(source.name)}, this)" data-run="source:${escapeHtml(source.name)}" data-act="remove"
-                class="bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white px-3 py-1.5 rounded transition text-xs font-semibold">
-                Remove
+                title="Remove" aria-label="Remove ${escapeHtml(source.label || source.name)}"
+                class="dui-icon bg-[#1e1f22] hover:bg-red-600/80 border border-[#3f4147] text-gray-300 hover:text-white rounded transition">
+                <span class="icon icon-remove" aria-hidden="true"></span>
             </button>
         </div>
     </div>`;

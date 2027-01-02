@@ -80,6 +80,9 @@ much less often than the bot around it.
 
 ### Changed
 
+- Common buttons in the dashboard are icons now: log out, start, restart, stop,
+  reload, refresh, remove, and showing a password. Pointing at one shows its name,
+  and screen readers still read it.
 - A plugin whose `plugin.json` is invalid or needs a newer plugin API is no longer
   installed. Before, it replaced a working version and then failed to load.
 - Someone who stops being an administrator of the main server loses access within a
