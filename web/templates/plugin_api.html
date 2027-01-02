@@ -5,7 +5,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Plugin API — Doppler</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     <style>
         /* The body of this page is rendered from documentation.md, so it arrives
            as plain HTML with no classes. Everything below styles those bare
@@ -63,6 +62,8 @@
         }
         .toc a:hover { background: #2b2d31; color: #fff; }
     </style>
+    <!-- Last, as its classes win over the rules above. Made by "make styles". -->
+    <link rel="stylesheet" href="{{ static_url('tailwind.css') }}">
 </head>
 
 <body class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans">

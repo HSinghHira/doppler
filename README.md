@@ -96,14 +96,15 @@ Opening a bot shows its own sidebar:
 | | |
 |---|---|
 | **Server** | Chooses which server you are looking at. Only there when the bot is in several |
-| **Stats** | Status, uptime, latency, host CPU and RAM. Owners also get Restart and Stop, the live log and the diagnostics download |
+| **Stats** | Status, uptime, latency, and the host's CPU and RAM over the last hour. Owners also get Restart and Stop, the live log with a search and an errors-only view, and the diagnostics download |
 | **Plugins** | **Installed** turns plugins on and off and holds their settings, **Browse** installs new ones, and **Sources** lists where they come from |
 | **Settings** | The bot itself; see [below](#settings) |
 | **Activity** | The [activity history](#activity) of this bot |
 | **Plugin pages** | Pages that plugins add, grouped by author, such as "Hira's Plugins". Each group can be closed |
 
 When a plugin has a newer version, a count appears next to **Plugins**, and its card
-lists what changed next to an **Update** button. Updating does not restart the bot.
+lists what changed next to an **Update** button. With two or more, **Update all** goes
+through them. Updating does not restart the bot.
 
 Moderators and managers see only the parts their role allows; see [Staff](#staff).
 
@@ -456,6 +457,7 @@ make restart   # restart all containers
 make update    # git pull, rebuild, and restart
 make status    # show container status
 make logs      # tail all container logs (make logs s=bot for just one service)
+make styles    # for developers: rebuild the dashboard's stylesheet (needs Node)
 ```
 
 ## License

@@ -310,7 +310,7 @@ def _parse_page(data: dict, plugin_id: str, path: Path | None, key: str = "page"
         raise PluginManifestError(f"{plugin_id!r}: {key!r} declares no title.")
 
     return PagePlugin(
-        title=title, entry=entry, icon=str(raw.get("icon", "🧩")), ui=raw.get("ui") is True,
+        title=title, entry=entry, icon=str(raw.get("icon") or data.get("icon") or "🧩"), ui=raw.get("ui") is True,
     )
 
 
