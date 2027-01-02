@@ -5,11 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ t.access.title }} — Doppler</title>
-    <script src="https://cdn.tailwindcss.com"></script>
     {% if status == 'pending' %}
     <!-- Lets them in by itself once they are approved. -->
     <meta http-equiv="refresh" content="20">
     {% endif %}
+    <!-- Last, as its classes win over the rules above. Made by "make styles". -->
+    <link rel="stylesheet" href="{{ static_url('tailwind.css') }}">
 </head>
 
 <body class="bg-[#1e1f22] text-gray-200 min-h-screen font-sans flex items-center justify-center p-4 sm:p-6">

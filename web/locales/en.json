@@ -102,7 +102,11 @@
         "restart": "Restart",
         "stop": "Stop",
         "live_logs": "Live logs",
-        "connecting": "Connecting..."
+        "connecting": "Connecting...",
+        "log_search": "Search the log",
+        "log_show": "Which lines to show",
+        "log_all": "All",
+        "log_errors": "Errors only"
     },
     "settings": {
         "title": "⚙️ Bot Settings",
@@ -188,6 +192,14 @@
         }
     },
     "plugins": {
+        "search": "Search plugins",
+        "filter": "Which plugins to show",
+        "filter_all": "All",
+        "filter_updates": "Updates",
+        "filter_failed": "Failed",
+        "filter_new": "Not installed",
+        "filter_installed": "Installed",
+        "update_all": "⬆ Update all",
         "title": "🧠 Plugins",
         "description": "Enable, configure and reload plugins. Reloading applies a plugin's new code without restarting the bot.",
         "rescan": "Rescan folder",

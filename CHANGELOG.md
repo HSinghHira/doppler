@@ -8,6 +8,12 @@ much less often than the bot around it.
 
 ### Added
 
+- Search and filters above both plugin lists, and an **Update all** button once two or
+  more plugins can be updated. It goes through them one by one.
+- Graphs of the host's CPU and memory over the last hour on the Stats page. They are
+  measured while the dashboard runs, and start over when it restarts.
+- The live log can be searched and limited to errors, with the traceback under each.
+  It now starts with the last 1,000 lines instead of 200.
 - Python packages for plugins. A plugin that needs some shows a **Review packages**
   button; an owner sees every package and version first, and nothing is installed
   before they approve. Needs `make update`, since both images change.
@@ -80,6 +86,16 @@ much less often than the bot around it.
 
 ### Changed
 
+- Installing a plugin turns its button into a spinner, then a green ✓, then
+  **Uninstall**, in the same place. Updating, reloading and uninstalling show the ✓
+  too, and a button whose action failed shakes, also on plugin pages that use
+  `doppler.ui.run`. Lists no longer jump when one plugin changes.
+- Plugin settings open smoothly, removed cards fold away, and a bot that is starting
+  says so with a pulsing dot. Devices set to reduce motion skip the animations.
+- A plugin's page uses the plugin's own emoji in the menu, unless it names another.
+- The dashboard's styling is part of Doppler instead of loaded from a website, so it
+  also looks right without internet access. Developers run `make styles` after using a
+  Tailwind class that is new to the dashboard.
 - Common buttons in the dashboard are icons now: log out, start, restart, stop,
   reload, refresh, remove, and showing a password. Pointing at one shows its name,
   and screen readers still read it.
@@ -100,6 +116,10 @@ much less often than the bot around it.
 
 ### Fixed
 
+- Settings typed for one plugin but not saved were lost when another plugin was
+  updated, reloaded or switched. They are kept now, marked as unsaved, and can be
+  discarded; leaving the page asks first.
+- The live log showed its lines twice after losing and regaining its connection.
 - A bot could stay offline after the online status switch restarted it. If a plugin
   was still busy, the old process never ended, so no new one was started. A bot that
   has stopped now ends within seconds, whatever a plugin is doing.

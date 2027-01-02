@@ -228,9 +228,14 @@ class StaffTest(DashboardTest):
             None: {"auth_login", "auth_callback", "auth_logout", "access_page", "request_access",
                    "public_page", "public_page_data"},
             "moderator": {"get_home", "get_dashboard", "plugin_api_docs", "list_bots", "bot_info", "guild_options",
-                          "get_stats", "list_servers", "list_plugin_pages", "get_plugin_page", "call_plugin_endpoint"},
+                          "get_stats", "get_stats_history", "list_servers", "list_plugin_pages", "get_plugin_page", "call_plugin_endpoint"},
             "manager": {"list_plugins", "toggle_plugin", "save_plugin_settings", "setting_image"},
         })
+
+    def test_the_graphs_of_the_host(self):
+        with mock.patch.object(web, "host_history", [(12.5, 40.0), (13.0, 41.0)]):
+            answer = self.staff_member("moderator").get("/bots/main/api/stats/history")
+        self.assertEqual(answer.json(), {"every": 15, "cpu": [12.5, 13.0], "memory": [40.0, 41.0]})
 
     def test_owner_only_requests_are_refused(self):
         manager = self.staff_member("manager")

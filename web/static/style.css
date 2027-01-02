@@ -55,6 +55,25 @@
 }
 .page-notice + .page-frame { flex: 1; height: auto; min-height: 0; }
 
+/* ------------------------------------------------------------ stat graphs */
+
+.stat-chart { margin-top: .75rem; }
+.stat-chart-plot { position: relative; height: 5rem; border-bottom: 1px solid #5c5f68; touch-action: pan-y; cursor: crosshair; }
+.stat-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.stat-chart line { stroke: #3f4147; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.stat-chart polyline { fill: none; stroke: #818cf8; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.stat-chart polygon { fill: #818cf8; opacity: .12; }
+.stat-chart-top { position: absolute; top: 0; left: 0; color: #a3a8b0; font-size: .625rem; line-height: 1; pointer-events: none; }
+.stat-chart i { position: absolute; top: 0; bottom: 0; width: 1px; background: #a3a8b0; pointer-events: none; }
+.stat-chart b { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: #818cf8; border: 2px solid #2b2d31; border-radius: 50%; pointer-events: none; }
+.stat-chart output {
+    position: absolute; top: -.5rem; padding: .125rem .5rem; background: #1e1f22; border: 1px solid #3f4147; border-radius: .25rem;
+    color: #fff; font-size: .6875rem; white-space: nowrap; pointer-events: none;
+}
+.stat-chart [hidden] { display: none; }
+.stat-chart-axis { display: flex; justify-content: space-between; gap: .5rem; margin-top: .375rem; color: #a3a8b0; font-size: .625rem; }
+.stat-chart-note { color: #a3a8b0; font-size: .6875rem; }
+
 /* ---------------------------------------------------------------- controls */
 
 .seg { display: flex; gap: .25rem; padding: .25rem; background: #1e1f22; border: 1px solid #3f4147; border-radius: .375rem; }
@@ -94,6 +113,28 @@
 .icon-show { --icon: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"%3E%3Cpath d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/%3E%3Ccircle cx="12" cy="12" r="3"/%3E%3C/svg%3E'); }
 .icon-hide { --icon: url('data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"%3E%3Cpath d="M10 5.2A10 10 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 3.9M6.5 6.5A17 17 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.5-1.5M10 10a3 3 0 0 0 4.2 4.2M3 3l18 18"/%3E%3C/svg%3E'); }
 @media (forced-colors: active) { .icon { background: ButtonText; forced-color-adjust: none; } }
+
+/* ------------------------------------------------------------ plugin cards */
+
+/* Opens by growing to the height of its content. */
+.plugin-body { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .2s ease-out, visibility 0s .2s; }
+.plugin-body.open { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows .2s ease-out; }
+.plugin-body > div { min-width: 0; min-height: 0; overflow: hidden; }
+
+.card-enter { animation: card-enter .25s ease-out; }
+@keyframes card-enter { from { opacity: 0; transform: translateY(8px); } }
+
+/* As wide as its longest text, so that nothing moves when that changes. */
+.install-button { min-width: 8.75rem; min-height: 2.25rem; }
+
+.dot-pulse { animation: dot-pulse 1.2s ease-in-out infinite; }
+@keyframes dot-pulse { 50% { opacity: .35; transform: scale(.8); } }
+
+.card-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.card-filters input { flex: 1 1 12rem; min-width: 0; }
+.card-filters .seg { width: auto; }
+.card-filters [role="status"] { flex-basis: 100%; color: #a3a8b0; font-size: .75rem; }
+.card-filters [role="status"]:empty { display: none; }
 
 /* --------------------------------------------------------- plugin settings */
 
@@ -183,8 +224,11 @@ main button:active, dialog button:active { transform: translateY(1px); }
     .settings-head .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .seg { width: 100%; }
     .seg .seg-btn { flex: 1; padding: .375rem .25rem; }
+    .card-filters input { flex-basis: 100%; }
+    .card-filters .seg { flex: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .sidebar, .nav-chevron, .switch, .switch::after { transition: none !important; }
+    .sidebar, .nav-chevron, .switch, .switch::after, .plugin-body { transition: none !important; }
+    .card-enter, .dot-pulse { animation: none; }
 }

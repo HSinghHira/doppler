@@ -34,7 +34,7 @@ const DopplerUI = (() => {
         if ('checked' in control || control.tagName === 'SELECT') control.disabled = false;
         control.removeAttribute('aria-disabled');
         control.removeAttribute('aria-busy');
-        control.classList.remove('dui-busy');
+        control.classList.remove('dui-busy', 'dui-done');
         if (control.duiLabel !== undefined) {
             control.innerHTML = control.duiLabel;
             delete control.duiLabel;
@@ -54,6 +54,28 @@ const DopplerUI = (() => {
         }
     }
 
+    // What to draw on: a list that was redrawn has a new button in the old one's place.
+    const current = control => !control || control.isConnected ? control
+        : sharing(keyOf(control)).find(el => el.dataset.act === control.dataset.act);
+
+    // A moment of "it worked" on the button of a request that is still marked as
+    // running, for when the button is about to become another one.
+    async function tick(control, label) {
+        const button = current(control);
+        if (!button || button.tagName !== 'BUTTON' || !('duiLocked' in button.dataset)) return;
+        button.classList.remove('dui-busy');
+        button.classList.add('dui-done');
+        if (!button.classList.contains('dui-icon')) button.textContent = label;
+        await new Promise(resolve => setTimeout(resolve, 900));
+    }
+
+    function shake(control) {
+        const button = current(control);
+        if (!button || button.tagName !== 'BUTTON') return;
+        button.classList.add('dui-shake');
+        setTimeout(() => button.classList.remove('dui-shake'), 400);
+    }
+
     // Controls with the same data-run lock together, so a plugin cannot be
     // removed while it is reloading; data-act tells them apart.
     async function run(control, task, { busy = '', done = '' } = {}) {
@@ -62,6 +84,7 @@ const DopplerUI = (() => {
 
         const entry = { act: control ? control.dataset.act : undefined, busy };
         const hadFocus = control && document.activeElement === control;
+        let failed = false;
         if (key) {
             running.set(key, entry);
             lock(control, entry, true);
@@ -74,6 +97,7 @@ const DopplerUI = (() => {
             if (message) toast(message, 'success');
             return result;
         } catch (error) {
+            failed = true;
             toast(error && error.message ? error.message : String(error), 'error');
             return undefined;
         } finally {
@@ -86,6 +110,7 @@ const DopplerUI = (() => {
                         : sharing(key).find(el => el.dataset.act === entry.act);
                     if (again) again.focus({ preventScroll: true });
                 }
+                if (failed) shake(control);
             }
         }
     }
@@ -159,5 +184,5 @@ const DopplerUI = (() => {
         });
     }
 
-    return { run, restore, toast, confirm };
+    return { run, restore, tick, toast, confirm };
 })();

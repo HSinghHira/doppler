@@ -6,11 +6,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Dynamic page title with the bot's name -->
     <title>{{ bot.global_name }} — Dashboard</title>
-    <!-- Tailwind CSS CDN -->
-    <script src="https://cdn.tailwindcss.com"></script>
     <!-- Custom Stylesheet -->
     <link rel="stylesheet" href="{{ static_url('feedback.css') }}">
     <link rel="stylesheet" href="{{ static_url('style.css') }}">
+    <!-- Last, as its classes win over the rules above. Made by "make styles". -->
+    <link rel="stylesheet" href="{{ static_url('tailwind.css') }}">
 </head>
 
 {% set is_owner = role == 'owner' %}
@@ -141,6 +141,7 @@
                     <div class="w-full h-2.5 bg-[#1e1f22] rounded-full overflow-hidden">
                         <div id="statCpuBar" class="h-full bg-indigo-500 transition-all" style="width: 0%"></div>
                     </div>
+                    <div id="statCpuChart" class="stat-chart" data-label="{{ t.stats.cpu }}"></div>
                 </div>
                 <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg">
                     <div class="flex items-center justify-between mb-2">
@@ -150,6 +151,7 @@
                     <div class="w-full h-2.5 bg-[#1e1f22] rounded-full overflow-hidden">
                         <div id="statRamBar" class="h-full bg-indigo-500 transition-all" style="width: 0%"></div>
                     </div>
+                    <div id="statRamChart" class="stat-chart" data-label="{{ t.stats.ram }}"></div>
                 </div>
             </div>
 
@@ -167,6 +169,15 @@
                             <span id="logsConnLabel" class="text-[10px] text-gray-400">{{ t.stats.connecting }}</span>
                         </span>
                     </div>
+                </div>
+                <div class="card-filters mb-2">
+                    <input type="search" id="logSearch" autocomplete="off" aria-label="{{ t.stats.log_search }}" placeholder="{{ t.stats.log_search }}"
+                        class="bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs focus:outline-none focus:border-indigo-500 transition">
+                    <div class="seg" role="group" aria-label="{{ t.stats.log_show }}">
+                        <button type="button" id="logAll" class="seg-btn" aria-pressed="true">{{ t.stats.log_all }}</button>
+                        <button type="button" id="logErrors" class="seg-btn" aria-pressed="false">{{ t.stats.log_errors }}</button>
+                    </div>
+                    <p id="logCount" role="status"></p>
                 </div>
                 <div id="logsPanel"
                     class="bg-[#1e1f22] border border-[#3f4147] rounded p-3 h-[60vh] lg:h-96 overflow-y-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">
@@ -212,14 +223,23 @@
             {% if is_owner %}
             <!-- BROWSE: plugins offered by the configured sources -->
             <div id="pluginBrowse" class="plugin-view hidden space-y-4">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <p class="text-xs text-gray-400">{{ t.plugins.browse_hint }}</p>
+                <p class="text-xs text-gray-400">{{ t.plugins.browse_hint }}</p>
+                <div class="card-filters" data-filters="pluginCatalog">
+                    <input type="search" autocomplete="off" aria-label="{{ t.plugins.search }}" placeholder="{{ t.plugins.search }}"
+                        class="bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs focus:outline-none focus:border-indigo-500 transition">
+                    <div class="seg" role="group" aria-label="{{ t.plugins.filter }}">
+                        <button type="button" data-filter="" class="seg-btn" aria-pressed="true">{{ t.plugins.filter_all }}</button>
+                        <button type="button" data-filter="new" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_new }}</button>
+                        <button type="button" data-filter="installed" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_installed }}</button>
+                    </div>
                     <button type="button" onclick="refreshCatalog(this)"
                         title="{{ t.plugins.refresh }}" aria-label="{{ t.plugins.refresh }}"
-                        class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition shrink-0 self-end">
+                        class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition shrink-0">
                         <span class="icon icon-restart" aria-hidden="true"></span>
                     </button>
+                    <p role="status"></p>
                 </div>
+                <div id="catalogErrors" class="space-y-2 empty:hidden"></div>
                 <div id="pluginCatalog" class="space-y-4">
                     <p class="text-xs text-gray-400">{{ t.plugins.loading }}</p>
                 </div>
@@ -251,15 +271,25 @@
 
             <!-- INSTALLED -->
             <div id="pluginInstalled" class="plugin-view space-y-4">
-                {% if is_owner %}
-                <div class="flex items-center justify-end">
+                <div class="card-filters" data-filters="pluginsList">
+                    <input type="search" autocomplete="off" aria-label="{{ t.plugins.search }}" placeholder="{{ t.plugins.search }}"
+                        class="bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs focus:outline-none focus:border-indigo-500 transition">
+                    <div class="seg" role="group" aria-label="{{ t.plugins.filter }}">
+                        <button type="button" data-filter="" class="seg-btn" aria-pressed="true">{{ t.plugins.filter_all }}</button>
+                        {% if is_owner %}<button type="button" data-filter="updates" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_updates }}</button>{% endif %}
+                        <button type="button" data-filter="failed" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_failed }}</button>
+                    </div>
+                    {% if is_owner %}
+                    <button type="button" id="updateAll" hidden onclick="updateAllPlugins(this)"
+                        class="shrink-0 bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">{{ t.plugins.update_all }}</button>
                     <button type="button" onclick="rescanPlugins(this)"
                         title="{{ t.plugins.rescan }}" aria-label="{{ t.plugins.rescan }}"
-                        class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition shrink-0 self-end">
+                        class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition shrink-0">
                         <span class="icon icon-restart" aria-hidden="true"></span>
                     </button>
+                    {% endif %}
+                    <p role="status"></p>
                 </div>
-                {% endif %}
                 <div id="pluginsList" class="space-y-4">
                     <p class="text-xs text-gray-400">{{ t.plugins.loading }}</p>
                 </div>

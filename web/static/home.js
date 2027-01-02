@@ -14,6 +14,7 @@ const STATUS = {
     online: ['bg-green-500', 'Online'],
     offline: ['bg-red-500', 'Offline'],
     stopped: ['bg-gray-500', 'Stopped'],
+    starting: ['bg-amber-400 dot-pulse', 'Starting'],
 };
 
 const SMALL_BUTTON = 'dui-icon text-gray-400 hover:text-white hover:bg-[#35373c] rounded transition';
@@ -25,6 +26,7 @@ let lastRendered = '';
 
 function detailLine(bot) {
     if (bot.status === 'stopped') return 'Not running';
+    if (bot.status === 'starting') return 'This takes a few seconds.';
     if (bot.status === 'offline') return 'Starting, or not able to connect. Its log says why.';
     if (!bot.server) return 'Not in a server yet';
     const plugins = `${bot.plugins_running} ${bot.plugins_running === 1 ? 'plugin' : 'plugins'} running`;
@@ -53,7 +55,7 @@ function renderCard(bot) {
         : '';
 
     return `
-    <article class="bg-[#2b2d31] rounded-lg border border-[#3f4147] shadow-lg p-5 flex flex-col gap-4">
+    <article data-bot="${bot.id}" class="bg-[#2b2d31] rounded-lg border border-[#3f4147] shadow-lg p-5 flex flex-col gap-4">
         <div class="flex items-start gap-3">
             ${avatar}
             <div class="min-w-0 flex-1">
@@ -86,7 +88,8 @@ function showWaiting(count) {
 async function refresh() {
     try {
         const answer = await api('GET', '/api/bots');
-        bots = answer.bots;
+        bots = answer.bots.map(bot => bot.status !== 'stopped' && isStarting(bot.id, bot.status === 'online')
+            ? { ...bot, status: 'starting' } : bot);
         showWaiting(answer.waiting);
         showError('');
     } catch (e) {
@@ -122,9 +125,13 @@ $('botGrid').addEventListener('click', async event => {
     })) return;
 
     DopplerUI.run(button, async () => {
-        if (act === 'remove') await api('DELETE', `/api/bots/${id}`);
-        else if (act === 'restart') await api('POST', `/api/bots/${id}/restart`);
+        if (act === 'remove') {
+            await api('DELETE', `/api/bots/${id}`);
+            await fadeOut($('botGrid').querySelector(`[data-bot="${id}"]`));
+        } else if (act === 'restart') await api('POST', `/api/bots/${id}/restart`);
         else await api('POST', `/api/bots/${id}/enabled`, { enabled: act === 'start' });
+        if (act === 'start' || act === 'restart') startingBots.set(id, Date.now());
+        else startingBots.delete(id);
         await refresh();
     }, { busy: BUSY[act], done: `${name} ${DONE[act]}.` });
 });

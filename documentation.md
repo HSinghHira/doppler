@@ -112,7 +112,7 @@ without importing its Python.
 | `requirements` | no | pip packages you need. Installed once the operator approves them — see [Python packages](#python-packages). |
 | `default_enabled` | no | Whether it starts the first time it is seen. Defaults to true. |
 | `per_server` | no | Whether the plugin can serve several servers, each with its own settings. Defaults to false, which keeps it in the main server — see [Several servers](#several-servers). Since API 2.4. |
-| `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. |
+| `page` | no | A settings page of your own — see [Pages](#pages). An object with `title`, `entry` (an `.html` file in your folder), and optionally `icon` and `ui`. Without an `icon` it uses the plugin's. |
 | `public_page` | no | A page anyone may open without logging in, once an owner turns it on — see [Public pages](#public-pages). Same fields as `page`. Since API 2.6. |
 | `services` | no | Sidecar containers — see [Sidecar services](#sidecar-services). |
 

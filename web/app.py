@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import secrets
+from collections import deque
 from contextlib import asynccontextmanager
 import tempfile
 import time
@@ -105,7 +106,9 @@ async def lifespan(_app):
         await is_login_configured()
     except Exception:
         logging.exception("Could not check whether logging in is required.")
+    sampling = asyncio.create_task(sample_host())
     yield
+    sampling.cancel()
 
 
 app = FastAPI(title="Bot Dashboard", dependencies=[Depends(authorize)], lifespan=lifespan)
@@ -1994,6 +1997,38 @@ async def schedule_restart():
 # ---------------------------------------------------------------------
 
 # DASHBOARD STATS (host CPU/RAM + the bot process's own uptime/latency)
+# The last hour of the host's CPU and memory, in percent, for the graphs. Only
+# kept in memory: a restart of the dashboard starts it over.
+HISTORY_EVERY_SECONDS = 15
+host_history: deque[tuple[float, float]] = deque(maxlen=60 * 60 // HISTORY_EVERY_SECONDS)
+
+
+async def sample_host() -> None:
+    # Not cpu_percent(): that measures since whoever asked last, and every open
+    # dashboard asks every few seconds.
+    psutil.cpu_times_percent()
+    while True:
+        await asyncio.sleep(HISTORY_EVERY_SECONDS)
+        try:
+            times = psutil.cpu_times_percent()
+            idle = times.idle + getattr(times, "iowait", 0.0)
+            cpu = min(100.0, max(0.0, 100.0 - idle))
+            host_history.append((round(cpu, 1), psutil.virtual_memory().percent))
+        except Exception:
+            logging.exception("Could not measure the host.")
+
+
+@bot_router.get("/api/stats/history")
+@allows(MODERATOR)
+async def get_stats_history(bot: CurrentBot):
+    samples = list(host_history)
+    return JSONResponse({
+        "every": HISTORY_EVERY_SECONDS,
+        "cpu": [cpu for cpu, _ in samples],
+        "memory": [memory for _, memory in samples],
+    })
+
+
 @bot_router.get("/api/stats")
 @allows(MODERATOR)
 async def get_stats(bot: CurrentBot):
@@ -2026,7 +2061,7 @@ async def stream_logs(bot: CurrentBot, websocket: WebSocket):
 
         if path is not None and path.exists():
             with open(path, "r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()[-200:]
+                lines = f.readlines()[-1000:]
             if lines:
                 await websocket.send_text("\n".join(line.rstrip("\n") for line in lines))
             last_size = path.stat().st_size

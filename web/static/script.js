@@ -1,5 +1,6 @@
 // Which bot this dashboard is for. Every request below is scoped to it.
-const BOT_BASE = `/bots/${document.body.dataset.botId}`;
+const BOT_ID = document.body.dataset.botId;
+const BOT_BASE = `/bots/${BOT_ID}`;
 
 // What the signed-in person may do: 'owner', 'manager' or 'moderator'. The server
 // checks every request; this only decides what is worth showing.
@@ -100,6 +101,10 @@ async function refreshStats() {
             if (pluginsEl) pluginsEl.textContent = '—';
             if (latencyEl) latencyEl.textContent = '—';
         }
+        if (!data.stopped && isStarting(BOT_ID, Boolean(data.bot && data.bot.connected))) {
+            if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 dot-pulse';
+            if (statusText) statusText.textContent = 'Starting';
+        }
     } catch (err) {
         console.error('Error fetching stats:', err);
     }
@@ -123,6 +128,8 @@ function powerBot(button) {
     DopplerUI.run(button, async () => {
         if (act === 'restart') await api('POST', `/api${BOT_BASE}/restart`);
         else await api('POST', `/api${BOT_BASE}/enabled`, { enabled: act === 'start' });
+        if (act === 'stop') startingBots.delete(BOT_ID);
+        else startingBots.set(BOT_ID, Date.now());
         await refreshStats();
     }, { busy: POWER[act][0], done: POWER[act][1] });
 }
@@ -131,6 +138,76 @@ function initStats() {
     if (!document.getElementById('statCpuValue')) return;
     refreshStats();
     setInterval(refreshStats, 3000);
+    drawStatCharts();
+    setInterval(drawStatCharts, 15 * 1000);
+}
+
+// The last hour of the host's CPU and memory, as the dashboard has measured it.
+async function drawStatCharts() {
+    if (document.hidden || $('tab-stats').classList.contains('hidden')) return;
+    try {
+        const { every, cpu, memory } = await api('GET', BOT_BASE + '/api/stats/history');
+        drawStatChart($('statCpuChart'), cpu, every);
+        drawStatChart($('statRamChart'), memory, every);
+    } catch (e) {
+        // The next one may work; the numbers above say enough until then.
+    }
+}
+
+const ago = seconds => seconds < 60 ? `${Math.round(seconds)} s ago` : `${Math.round(seconds / 60)} min ago`;
+
+function drawStatChart(box, values, every) {
+    if (values.length < 2) {
+        box.innerHTML = '<p class="stat-chart-note">The graph appears once there is something to compare.</p>';
+        return;
+    }
+    // Drawn in a 100 by 100 square that is stretched to fit, so 0 to 100% is
+    // the whole height.
+    const x = index => index / (values.length - 1) * 100;
+    const line = values.map((value, index) => `${x(index).toFixed(2)},${(100 - value).toFixed(1)}`).join(' ');
+    const peak = Math.max(...values);
+    const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const span = (values.length - 1) * every;
+
+    box.values = values;
+    box.every = every;
+    if (!box.firstElementChild || !box.querySelector('svg')) {
+        box.innerHTML = `
+            <div class="stat-chart-plot">
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img">
+                    <line x1="0" x2="100" y1="50" y2="50"/><polygon/><polyline/>
+                </svg>
+                <span class="stat-chart-top" aria-hidden="true">100%</span>
+                <i hidden></i><b hidden></b><output hidden></output>
+            </div>
+            <div class="stat-chart-axis" aria-hidden="true"><span></span><span></span><span>now</span></div>`;
+        const plot = box.firstElementChild;
+        plot.addEventListener('pointermove', event => pointAtStat(box, event));
+        plot.addEventListener('pointerdown', event => pointAtStat(box, event));
+        plot.addEventListener('pointerleave', () => box.querySelectorAll('i, b, output').forEach(el => { el.hidden = true; }));
+    }
+    box.querySelector('polyline').setAttribute('points', line);
+    box.querySelector('polygon').setAttribute('points', `0,100 ${line} 100,100`);
+    box.querySelector('svg').setAttribute('aria-label',
+        `${box.dataset.label}, last ${Math.max(1, Math.round(span / 60))} min: average ${average.toFixed(0)}%, highest ${peak.toFixed(0)}%`);
+    const [from, summary] = box.querySelectorAll('.stat-chart-axis span');
+    from.textContent = ago(span);
+    summary.textContent = `average ${average.toFixed(0)}% · highest ${peak.toFixed(0)}%`;
+}
+
+function pointAtStat(box, event) {
+    const plot = box.firstElementChild;
+    const { left, width } = plot.getBoundingClientRect();
+    const last = box.values.length - 1;
+    const index = Math.min(last, Math.max(0, Math.round((event.clientX - left) / width * last)));
+    const value = box.values[index];
+    const [line, dot, label] = plot.querySelectorAll('i, b, output');
+    [line, dot, label].forEach(el => { el.hidden = false; });
+    line.style.left = dot.style.left = `${index / last * 100}%`;
+    dot.style.top = `${100 - value}%`;
+    label.textContent = `${value.toFixed(0)}% · ${index === last ? 'now' : ago((last - index) * box.every)}`;
+    // Kept inside the plot at both ends.
+    label.style.left = `${Math.min(width - label.offsetWidth, Math.max(0, index / last * width - label.offsetWidth / 2))}px`;
 }
 
 // ---------------------------------------------------------------------
@@ -142,24 +219,59 @@ const LOG_LEVEL_COLORS = {
     INFO: 'text-gray-300',
 };
 
+let logLevel = 'INFO';
+
 function appendLogLine(panel, line) {
     const div = document.createElement('div');
 
-    let colorClass = 'text-gray-300';
-    for (const [level, cls] of Object.entries(LOG_LEVEL_COLORS)) {
-        if (line.includes(`[${level}]`)) {
-            colorClass = cls;
-            break;
-        }
-    }
-    div.className = colorClass;
+    // The lines of a traceback have no level of their own: they belong to the
+    // message above them.
+    const start = /^\[[^\]]+\] \[([A-Z]+)\]/.exec(line);
+    if (start) logLevel = start[1] === 'CRITICAL' ? 'ERROR' : start[1];
+    div.className = LOG_LEVEL_COLORS[logLevel] || 'text-gray-300';
+    div.dataset.level = logLevel;
     div.textContent = line;
+    div.hidden = !logLineWanted(div);
     panel.appendChild(div);
 
     // Cap the number of rendered lines so the DOM doesn't grow forever.
-    while (panel.children.length > 500) {
+    while (panel.children.length > 2000) {
         panel.removeChild(panel.firstChild);
     }
+}
+
+let logFilter = { text: '', errors: false };
+
+function logLineWanted(div) {
+    return (!logFilter.errors || div.dataset.level === 'ERROR')
+        && (!logFilter.text || div.textContent.toLowerCase().includes(logFilter.text));
+}
+
+function countLogLines() {
+    const filtering = logFilter.errors || logFilter.text;
+    const shown = filtering ? $('logsPanel').querySelectorAll(':scope > :not([hidden])').length : 0;
+    $('logCount').textContent = !filtering ? ''
+        : shown ? `${shown} ${shown === 1 ? 'line' : 'lines'}` : 'No line matches.';
+}
+
+function filterLog() {
+    const panel = $('logsPanel');
+    logFilter = {
+        text: $('logSearch').value.trim().toLowerCase(),
+        errors: $('logErrors').getAttribute('aria-pressed') === 'true',
+    };
+    [...panel.children].forEach(div => { div.hidden = !logLineWanted(div); });
+    countLogLines();
+    panel.scrollTop = panel.scrollHeight;
+}
+
+function initLogFilter() {
+    if (!$('logsPanel')) return;
+    $('logSearch').addEventListener('input', filterLog);
+    ['logAll', 'logErrors'].forEach(id => $(id).addEventListener('click', () => {
+        pressOnly('#logAll, #logErrors', id);
+        filterLog();
+    }));
 }
 
 function connectLogsWebSocket() {
@@ -172,6 +284,8 @@ function connectLogsWebSocket() {
     const ws = new WebSocket(`${protocol}//${location.host}${BOT_BASE}/ws/logs`);
 
     ws.onopen = () => {
+        // The server starts with the latest lines again.
+        panel.replaceChildren();
         if (dot) dot.className = 'w-2 h-2 rounded-full bg-green-500';
         if (label) label.textContent = 'Live';
     };
@@ -183,6 +297,7 @@ function connectLogsWebSocket() {
         event.data.split('\n').forEach(line => {
             if (line) appendLogLine(panel, line);
         });
+        countLogLines();
 
         if (wasNearBottom) {
             panel.scrollTop = panel.scrollHeight;
@@ -204,10 +319,13 @@ function connectLogsWebSocket() {
 
 document.addEventListener('DOMContentLoaded', () => {
     initNav();
+    initFilters();
+    initSettingDrafts();
     openTabFromAddress();
     if (IS_OWNER) loadSystemSettings();
     if (IS_OWNER) loadPresence();
     initStats();
+    initLogFilter();
     connectLogsWebSocket();
     serversReady = loadServers();
     serversReady.then(loadPluginPages);
@@ -361,6 +479,7 @@ async function finishRestore(message) {
         }
         DopplerUI.toast(message, 'success');
         // The forms on this page were filled in before the restore.
+        settingDrafts.clear();
         setTimeout(() => window.location.reload(), 2500);
         return;
     }
@@ -620,6 +739,7 @@ function showSettingImage(box, picked) {
     else img.removeAttribute('src');
     box.querySelector('[data-remove]').hidden = !picked;
     box.querySelector('[role="status"]').textContent = picked ? 'Save the settings to use this image.' : 'Save the settings to remove the image.';
+    noteSettings(box.closest('[data-card]'));
 }
 
 function pickSettingImage(input) {
@@ -731,6 +851,7 @@ function setGuildChoices(select, change) {
     field.value = ids.join(',');
     select.previousElementSibling.innerHTML = guildChips(field.dataset.type, ids);
     select.innerHTML = guildAddOptions(field.dataset.type, ids);
+    noteSettings(select.closest('[data-card]'));
 }
 
 function addGuildChoice(select) {
@@ -777,6 +898,204 @@ function guildPicker(inputId, field, value) {
     </select>`;
 }
 
+// ---------------------------------------------------------------------
+// LISTS OF CARDS
+//
+// Both plugin lists are redrawn after every change. Only the cards that are
+// different are replaced, so nothing else on the page jumps or loses its place.
+
+// Each item is { key, html, text, tags, build }: what to draw, and what the
+// search box and the filters look at.
+function drawCards(list, items, empty) {
+    const shown = new Map([...list.children].filter(el => el.dataset.card).map(el => [el.dataset.card, el]));
+    const wanted = new Set(items.map(item => item.key));
+    const first = !shown.size;
+    [...list.children].forEach(el => {
+        if (!el.dataset.card && !el.dataset.leaving) el.remove();
+    });
+    for (const [key, el] of shown) {
+        if (wanted.has(key)) continue;
+        delete el.dataset.card;
+        el.dataset.leaving = '1';
+        fadeOut(el);
+    }
+
+    const next = el => {
+        while (el && el.dataset.leaving) el = el.nextElementSibling;
+        return el;
+    };
+    let place = next(list.firstElementChild);
+    for (const item of items) {
+        let card = shown.get(item.key);
+        if (card && card.drawn === item.html) {
+            // A switch that was clicked but refused goes back to what it was.
+            card.querySelectorAll('input[data-act]').forEach(el => { el.checked = el.defaultChecked; });
+        } else {
+            const old = card;
+            card = item.build ? item.build(item.html) : elementFrom(item.html);
+            card.dataset.card = item.key;
+            card.drawn = item.html;
+            if (old) {
+                const focused = old.contains(document.activeElement) && document.activeElement.id;
+                if (place === old) place = card;
+                old.replaceWith(card);
+                if (focused && $(focused)) $(focused).focus({ preventScroll: true });
+            } else if (!first) {
+                card.classList.add('card-enter');
+            }
+        }
+        card.searchText = item.text.filter(Boolean).join(' ').toLowerCase();
+        card.tags = new Set(item.tags.filter(Boolean));
+        // Moving an element takes the focus out of it, so only those that have to.
+        if (card === place) place = next(card.nextElementSibling);
+        else list.insertBefore(card, place);
+    }
+    if (!items.length) list.insertAdjacentHTML('beforeend', `<p class="text-xs text-gray-400">${empty}</p>`);
+    filterCards(list);
+}
+
+function elementFrom(html) {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    return template.content.firstElementChild;
+}
+
+// The search box and filter buttons above a list name it in data-filters.
+function filterCards(list) {
+    const bar = document.querySelector(`[data-filters="${list.id}"]`);
+    if (!bar) return;
+    const words = bar.querySelector('input').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const pressed = bar.querySelector('[data-filter][aria-pressed="true"]');
+    const filter = pressed ? pressed.dataset.filter : '';
+
+    const cards = [...list.children].filter(el => el.dataset.card);
+    let visible = 0;
+    cards.forEach(card => {
+        card.hidden = !(words.every(word => card.searchText.includes(word))
+            && (!filter || card.tags.has(filter) || (filter === 'updates' && pluginUpdates.has(card.dataset.card))));
+        if (!card.hidden) visible++;
+    });
+    bar.querySelector('[role="status"]').textContent = cards.length && !visible ? 'No plugin matches.' : '';
+}
+
+function initFilters() {
+    document.querySelectorAll('[data-filters]').forEach(bar => {
+        const list = $(bar.dataset.filters);
+        bar.querySelector('input').addEventListener('input', () => filterCards(list));
+        bar.addEventListener('click', event => {
+            const button = event.target.closest('[data-filter]');
+            if (!button) return;
+            bar.querySelectorAll('[data-filter]').forEach(el => el.setAttribute('aria-pressed', String(el === button)));
+            filterCards(list);
+        });
+    });
+}
+
+// ---------------------------------------------------------------------
+// UNSAVED SETTINGS
+//
+// What was changed in a plugin's form but not saved, kept apart from the form
+// itself: that one is redrawn, or gone while the plugin or its server is off.
+
+// 'server:plugin' -> { values, images }, holding only the fields that differ.
+const settingDrafts = new Map();
+
+function readSettings(card) {
+    const values = {};
+    const images = {};
+    card.querySelectorAll('.plugin-body [data-key]').forEach(el => {
+        const { key, type } = el.dataset;
+        if (type === 'image') {
+            if (el.picked !== undefined) images[key] = el.picked;
+        } else if (['channels', 'categories', 'roles'].includes(type)) {
+            values[key] = splitIds(el.value);
+        } else {
+            values[key] = type === 'bool' ? el.checked : el.value;
+        }
+    });
+    return { values, images };
+}
+
+const sameSetting = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function buildPluginCard(plugin, guild, html) {
+    let card = elementFrom(html);
+    const draftKey = `${guild}:${plugin.id}`;
+    const saved = readSettings(card).values;
+    const draft = settingDrafts.get(draftKey);
+    if (draft && card.querySelector('.plugin-body')) {
+        // An update may have removed a setting; what was typed in it goes too.
+        const kept = Object.entries(draft.values).filter(([key]) => key in saved);
+        card = elementFrom(renderPluginCard({ ...plugin, values: { ...plugin.values, ...Object.fromEntries(kept) } }));
+        card.querySelectorAll('.plugin-body [data-type="image"]').forEach(box => {
+            if (box.dataset.key in draft.images) showSettingImage(box, draft.images[box.dataset.key]);
+        });
+    }
+    card.draftKey = draftKey;
+    card.savedSettings = saved;
+    noteSettings(card);
+    return card;
+}
+
+// Compares a card's form with what is saved, and says so if they differ.
+function noteSettings(card) {
+    if (!card || !card.savedSettings || !card.querySelector('.plugin-body')) return;
+    const { values, images } = readSettings(card);
+    const changed = Object.entries(values).filter(([key, value]) => !sameSetting(value, card.savedSettings[key]));
+    const unsaved = changed.length > 0 || Object.keys(images).length > 0;
+    if (unsaved) settingDrafts.set(card.draftKey, { values: Object.fromEntries(changed), images });
+    else settingDrafts.delete(card.draftKey);
+    card.querySelectorAll('[data-unsaved]').forEach(el => { el.hidden = !unsaved; });
+}
+
+// After a save. The form may have been redrawn or changed again meanwhile, so
+// only what was sent counts as saved.
+function settingsSaved(draftKey, values, imageKey = '', picked = '') {
+    const draft = settingDrafts.get(draftKey);
+    if (draft) {
+        for (const [key, value] of Object.entries(values)) {
+            if (key in draft.values && sameSetting(draft.values[key], value)) delete draft.values[key];
+        }
+        if (imageKey && draft.images[imageKey] === picked) delete draft.images[imageKey];
+        if (!Object.keys(draft.values).length && !Object.keys(draft.images).length) settingDrafts.delete(draftKey);
+    }
+
+    const card = [...$('pluginsList').children].find(el => el.draftKey === draftKey && el.dataset.card);
+    if (!card) return;
+    Object.assign(card.savedSettings, values);
+    // It is not what was drawn any more, so the next redraw replaces it.
+    card.drawn = null;
+    const box = imageKey && card.querySelector(`.plugin-body [data-type="image"][data-key="${imageKey}"]`);
+    if (box && box.picked === picked) {
+        delete box.picked;
+        box.querySelector('[role="status"]').textContent = picked ? 'Image saved.' : 'Image removed.';
+    }
+    noteSettings(card);
+}
+
+async function discardSettings(pluginId, button) {
+    settingDrafts.delete(button.closest('[data-card]').draftKey);
+    button.closest('[data-card]').drawn = null;
+    await loadPlugins();
+    const chevron = $(`plugin-chevron-${pluginId}`);
+    if (chevron) chevron.focus({ preventScroll: true });
+}
+
+function initSettingDrafts() {
+    const list = $('pluginsList');
+    if (!list) return;
+    const note = event => {
+        if (event.target.closest('.plugin-body')) noteSettings(event.target.closest('[data-card]'));
+    };
+    list.addEventListener('input', note);
+    list.addEventListener('change', note);
+    window.addEventListener('beforeunload', event => {
+        if (settingDrafts.size) event.preventDefault();
+    });
+}
+
+// ---------------------------------------------------------------------
+
 // Which cards are open. Kept across re-renders so toggling or reloading a
 // plugin doesn't collapse everything the user had expanded.
 const expandedPlugins = new Set();
@@ -785,8 +1104,8 @@ function togglePluginCard(pluginId) {
     const body = document.getElementById(`plugin-body-${pluginId}`);
     if (!body) return;
 
-    const opening = body.classList.contains('hidden');
-    body.classList.toggle('hidden', !opening);
+    const opening = !body.classList.contains('open');
+    body.classList.toggle('open', opening);
     if (opening) {
         expandedPlugins.add(pluginId);
     } else {
@@ -858,13 +1177,19 @@ function renderPluginCard(plugin) {
         : 'class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 p-4 sm:p-5"';
 
     const body = expandable
-        ? `<div id="plugin-body-${plugin.id}" class="${isOpen ? '' : 'hidden'} px-4 sm:px-5 pb-5 space-y-4 border-t border-[#3f4147] pt-4">
+        ? `<div id="plugin-body-${plugin.id}" class="plugin-body ${isOpen ? 'open' : ''}"><div>
+               <div class="px-4 sm:px-5 pb-5 space-y-4 border-t border-[#3f4147] pt-4">
                ${fields}
+               <div class="flex flex-wrap items-center gap-3">
                <button type="button" onclick="savePluginSettings('${plugin.id}', this)" data-run="settings:${plugin.id}" data-act="save"
                    class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm">
                    💾 Save settings
                </button>
-           </div>`
+               <button type="button" hidden data-unsaved onclick="discardSettings('${plugin.id}', this)" data-run="settings:${plugin.id}" data-act="discard"
+                   class="text-gray-300 hover:bg-[#35373c] font-semibold px-4 py-2 rounded transition text-sm">Discard changes</button>
+               </div>
+               </div>
+           </div></div>`
         : '';
 
     const page = plugin.public_page;
@@ -898,6 +1223,7 @@ function renderPluginCard(plugin) {
                         ${escapeHtml(plugin.name)}
                         <span class="text-[10px] text-gray-500 font-mono">v${escapeHtml(plugin.version)}</span>
                         ${statusText}
+                        ${expandable ? '<span hidden data-unsaved class="text-[10px] text-amber-300 font-semibold">✎ UNSAVED CHANGES</span>' : ''}
                     </h3>
                     <p class="text-xs text-gray-400 mt-1">${escapeHtml(plugin.description)}</p>
                     <p class="text-[10px] text-gray-500 mt-1 font-mono">
@@ -949,9 +1275,13 @@ async function loadPlugins() {
         const plugins = (await api('GET', BOT_BASE + '/api/plugins' + guildQuery(guild))).plugins || [];
         // Another server was selected meanwhile, and its list is on the way.
         if (guild !== selectedGuild) return;
-        list.innerHTML = plugins.length
-            ? plugins.map(renderPluginCard).join('')
-            : '<p class="text-xs text-gray-400">No plugins installed yet.</p>';
+        drawCards(list, plugins.map(plugin => ({
+            key: plugin.id,
+            html: renderPluginCard(plugin),
+            build: html => buildPluginCard(plugin, guild, html),
+            text: [plugin.name, plugin.id, plugin.description, plugin.author],
+            tags: [plugin.enabled && !plugin.running && 'failed'],
+        })), 'No plugins installed yet.');
         showUpdates();
         checkForUpdates();
     } catch (e) {
@@ -969,11 +1299,13 @@ function rescanPlugins(button) {
 
 // Sends one change about a plugin, then redraws whatever it may have altered,
 // also when it failed: the list then says what state the plugin is in.
-async function changePlugin(action, body) {
+// With a button and a word, the button says it worked before it is redrawn.
+async function changePlugin(action, body, button = null, word = '') {
     let changed = false;
     try {
         const result = await api('POST', `${BOT_BASE}/api/plugins/${action}`, body);
         changed = true;
+        if (button && !result.error) await DopplerUI.tick(button, word);
         return result;
     } finally {
         // The catalogue and the installed list both show it; redraw the open one.
@@ -997,38 +1329,27 @@ function togglePublicPage(pluginId, control) {
 }
 
 function reloadPlugin(pluginId, button) {
-    DopplerUI.run(button, () => changePlugin('reload', { plugin: pluginId }),
+    DopplerUI.run(button, () => changePlugin('reload', { plugin: pluginId }, button, 'Reloaded'),
         { busy: 'Reloading...', done: `${pluginId} reloaded.` });
 }
 
 function savePluginSettings(pluginId, button) {
-    const values = {};
-    const images = [];
-    document.querySelectorAll(`#plugin-body-${pluginId} [data-key]`).forEach(el => {
-        const { key, type } = el.dataset;
-        if (type === 'image') {
-            if (el.picked !== undefined) images.push(el);
-        } else if (['channels', 'categories', 'roles'].includes(type)) {
-            values[key] = splitIds(el.value);
-        } else {
-            values[key] = type === 'bool' ? el.checked : el.value;
-        }
-    });
+    const card = button.closest('[data-card]');
+    const { values, images } = readSettings(card);
     const guild = selectedGuild;
+    const { draftKey } = card;
+    const server = guild ? ` for ${selectedServerName()}` : '';
     const save = changed => api('POST', BOT_BASE + '/api/plugins/settings', { plugin: pluginId, values: changed, guild });
 
     DopplerUI.run(button, async () => {
         await save(values);
+        settingsSaved(draftKey, values);
         // Each on its own: together they could be too large for one request.
-        for (const box of images) {
-            const picked = box.picked;
-            await save({ [box.dataset.key]: picked });
-            if (box.picked !== picked) continue;
-            delete box.picked;
-            box.querySelector('[role="status"]').textContent = picked ? 'Image saved.' : 'Image removed.';
+        for (const [key, picked] of Object.entries(images)) {
+            await save({ [key]: picked });
+            settingsSaved(draftKey, {}, key, picked);
         }
-    },
-        { busy: 'Saving...', done: `Settings saved${selectedGuild ? ` for ${selectedServerName()}` : ''}.` });
+    }, { busy: 'Saving...', done: `Settings saved${server}.` });
 }
 
 // ---------------------------------------------------------------------
@@ -1078,6 +1399,11 @@ function showUpdates() {
         badge.className = 'nav-badge';
         link.append(badge);
     }
+    const updateAll = $('updateAll');
+    // It stays while it is working, whatever is left to do.
+    if (!('duiLocked' in updateAll.dataset)) updateAll.hidden = updatable().length < 2;
+    filterCards($('pluginsList'));
+
     const count = pluginUpdates.size;
     badge.hidden = !count;
     badge.innerHTML = count ? `${count}<span class="sr-only"> ${count === 1 ? 'update' : 'updates'} available</span>` : '';
@@ -1111,22 +1437,56 @@ function updateNotice(pluginId, update) {
     </div>`;
 }
 
-function updatePlugin(pluginId, button) {
+// Answers what the bot said, or nothing if it failed. As one of several, it
+// leaves the messages and the review of packages to whoever started them all.
+function updatePlugin(pluginId, button, oneOfSeveral = false) {
     const { source } = pluginUpdates.get(pluginId);
-    DopplerUI.run(button, async () => {
-        const data = await changePlugin('install', { source, plugin: pluginId });
+    return DopplerUI.run(button, async () => {
+        const data = await changePlugin('install', { source, plugin: pluginId }, button, 'Updated');
         // The new version may use Python packages an owner has not approved yet.
         if (needsPackages(data)) {
-            reviewPackages(pluginId);
+            if (!oneOfSeveral) reviewPackages(pluginId);
             return data;
         }
         if (data.error) throw new Error(`${pluginId} was updated but failed to load:\n${data.error}`);
         return data;
     }, {
         busy: 'Updating...',
-        done: data => `${pluginId} updated to version ${data.version}.`
+        done: data => oneOfSeveral ? '' : `${pluginId} updated to version ${data.version}.`
             + (needsPackages(data) ? ' It needs Python packages you have to approve before it starts.' : ''),
     });
+}
+
+const updatable = () => [...pluginUpdates].filter(([, update]) => !update.needs_api).map(([id]) => id);
+
+// One after the other: each restarts its plugin, and one that fails should not
+// take the rest with it.
+async function updateAllPlugins(button) {
+    const ids = updatable();
+    if (!await DopplerUI.confirm({
+        title: `Update ${ids.length} plugins?`,
+        text: `${ids.join(', ')}.\n\nEach one restarts, for every bot that uses it.`,
+        action: 'Update all',
+    })) return;
+
+    const updated = [];
+    const review = [];
+    await DopplerUI.run(button, async () => {
+        for (const [index, id] of ids.entries()) {
+            button.textContent = `Updating ${index + 1} of ${ids.length}...`;
+            // Someone else may have updated it since.
+            if (!pluginUpdates.has(id)) continue;
+            const own = document.querySelector(`#pluginsList [data-run="plugin:${id}"][data-act="update"]`);
+            const data = await updatePlugin(id, own, true);
+            if (!data) continue;
+            updated.push(id);
+            if (needsPackages(data)) review.push(id);
+        }
+    }, { busy: 'Updating...' });
+    showUpdates();
+
+    if (updated.length) DopplerUI.toast(`Updated ${updated.join(', ')}.`, 'success');
+    if (review.length) DopplerUI.toast(`Needs Python packages you have to approve: ${review.join(', ')}.`);
 }
 
 // ---------------------------------------------------------------------
@@ -1139,10 +1499,9 @@ function updatePlugin(pluginId, button) {
 function switchPluginView(view) {
     const paneId = { installed: 'pluginInstalled', browse: 'pluginBrowse', sources: 'pluginSources' }[view];
     document.querySelectorAll('.plugin-view').forEach(pane => pane.classList.toggle('hidden', pane.id !== paneId));
-    pressOnly('#tab-plugins .seg-btn', `plgview-btn-${view}`);
+    pressOnly('#tab-plugins .seg-btn[id]', `plgview-btn-${view}`);
 
     if (view === 'browse') {
-        $('pluginCatalog').innerHTML = '<p class="text-xs text-gray-400">Loading catalogue...</p>';
         loadCatalog();
     }
     if (view === 'sources') loadPluginSources();
@@ -1163,19 +1522,19 @@ function renderCatalogEntry(entry) {
     // With an update, the notice below has the button for it.
     const reinstall = entry.update ? ''
         : `<button type="button" onclick="installPlugin(${jsArg(entry.source)}, '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${escapeHtml(entry.source)}"
-               class="bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 px-3 py-1.5 rounded transition text-xs font-semibold">
-               ⬆ Reinstall
+               title="Reinstall" aria-label="Reinstall ${escapeHtml(entry.name || entry.id)}"
+               class="dui-icon bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 rounded transition">
+               <span class="icon icon-restart" aria-hidden="true"></span>
            </button>`;
 
     const action = entry.installed
         ? `${reinstall}
            <button type="button" onclick="uninstallPlugin('${entry.id}', this)" data-run="plugin:${entry.id}" data-act="uninstall"
-               title="Uninstall" aria-label="Uninstall ${escapeHtml(entry.name || entry.id)}"
-               class="dui-icon bg-red-600/80 hover:bg-red-600 text-white rounded transition">
-               <span class="icon icon-remove" aria-hidden="true"></span>
+               class="install-button bg-red-600/80 hover:bg-red-600 text-white px-4 py-1.5 rounded transition text-xs font-bold">
+               🗑 Uninstall
            </button>`
         : `<button type="button" onclick="installPlugin(${jsArg(entry.source)}, '${entry.id}', this)" data-run="plugin:${entry.id}" data-act="install:${escapeHtml(entry.source)}"
-               class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
+               class="install-button bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded transition text-xs font-bold">
                ⬇ Install
            </button>`;
 
@@ -1222,8 +1581,13 @@ async function loadCatalog() {
                 `<p class="text-[11px] text-red-400 bg-red-500/10 border border-red-500/30 rounded p-2 font-mono break-words">${escapeHtml(name)}: ${escapeHtml(message)}</p>`)
             .join('');
 
-        const entries = (data.plugins || []).map(renderCatalogEntry).join('');
-        list.innerHTML = errors + (entries || '<p class="text-xs text-gray-400">No plugins offered by the configured sources.</p>');
+        $('catalogErrors').innerHTML = errors;
+        drawCards(list, (data.plugins || []).map(entry => ({
+            key: `${entry.source}/${entry.id}`,
+            html: renderCatalogEntry(entry),
+            text: [entry.name, entry.id, entry.description, entry.author, entry.source_label],
+            tags: [entry.installed ? 'installed' : 'new'],
+        })), 'No plugins offered by the configured sources.');
         noteUpdates(data);
     } catch (e) {
         list.innerHTML = `<p class="text-xs text-red-400">${escapeHtml(e.message)}</p>`;
@@ -1242,7 +1606,7 @@ async function installPlugin(source, pluginId, button) {
     })) return;
 
     DopplerUI.run(button, async () => {
-        const data = await changePlugin('install', { source, plugin: pluginId });
+        const data = await changePlugin('install', { source, plugin: pluginId }, button, 'Installed');
         if (needsPackages(data)) reviewPackages(pluginId);
         else if (data.error) throw new Error(`${pluginId} was installed but failed to load:\n${data.error}`);
         return data;
@@ -1288,8 +1652,12 @@ async function uninstallPlugin(pluginId, button) {
         danger: true,
     })) return;
 
-    DopplerUI.run(button, () => changePlugin('uninstall', { plugin: pluginId }),
-        { busy: 'Uninstalling...', done: `${pluginId} uninstalled.` });
+    DopplerUI.run(button, async () => {
+        await changePlugin('uninstall', { plugin: pluginId }, button, 'Uninstalled');
+        for (const key of settingDrafts.keys()) {
+            if (key.endsWith(`:${pluginId}`)) settingDrafts.delete(key);
+        }
+    }, { busy: 'Uninstalling...', done: `${pluginId} uninstalled.` });
 }
 
 function renderSourceRow(source, installedCount) {

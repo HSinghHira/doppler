@@ -54,6 +54,16 @@ class FakeGitHub:
         return context
 
 
+class PageIconTest(unittest.TestCase):
+    def test_a_page_uses_the_plugins_emoji_unless_it_has_its_own(self):
+        page = {"title": "Tickets", "entry": "page.html"}
+        for fields, icon in [
+            ({"icon": "🎫", "page": page}, "🎫"), ({"page": page}, "🧩"),
+            ({"icon": "🎫", "page": {**page, "icon": "🏆"}}, "🏆"),
+        ]:
+            self.assertEqual(parse_manifest(manifest(**fields)).page.icon, icon)
+
+
 class VersionTest(unittest.TestCase):
     def test_newer(self):
         for offered, installed, newer in [

@@ -1,4 +1,4 @@
-.PHONY: start stop update restart status logs ensure-env
+.PHONY: start stop update restart status logs styles ensure-env
 
 ensure-env:
 	@if [ ! -f .env ]; then \
@@ -46,3 +46,8 @@ status:
 
 logs:
 		docker-compose logs -f $(s)
+
+# For developers, after using a Tailwind class that no page had before. The result
+# is committed, so that running Doppler needs neither Node nor the internet for it.
+styles:
+		npx --yes tailwindcss@3.4.17 -c web/tailwind.config.js -i web/tailwind.input.css -o web/static/tailwind.css --minify

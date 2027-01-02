@@ -14,6 +14,13 @@
 input.dui-busy::before { display: none; }
 input[type="checkbox"].dui-busy { animation: dui-pulse 1s ease-in-out infinite; }
 [data-dui-locked] { opacity: .6; pointer-events: none; }
+.dui-done::before { content: "✓"; margin-right: .4em; font-weight: 700; }
+.dui-icon.dui-done::before { margin: 0; }
+.dui-icon.dui-done > .icon { display: none; }
+button.dui-done[data-dui-locked] { opacity: 1; background: #15803d; border-color: #15803d; color: #fff; animation: dui-pop .2s ease-out; }
+.dui-shake { animation: dui-shake .35s ease-in-out; }
+@keyframes dui-pop { from { transform: scale(.94); } }
+@keyframes dui-shake { 20%, 60% { transform: translateX(-4px); } 40%, 80% { transform: translateX(4px); } }
 @keyframes dui-spin { to { transform: rotate(360deg); } }
 @keyframes dui-pulse { 50% { opacity: .35; } }
 
@@ -68,6 +75,6 @@ dialog.dui-dialog::backdrop { background: rgb(0 0 0 / .6); }
     .dui-dialog .dui-actions button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-    .dui-toast { animation: none; }
+    .dui-toast, .dui-shake, button.dui-done[data-dui-locked] { animation: none; }
     .dui-busy::before { animation-duration: 2s; }
 }
