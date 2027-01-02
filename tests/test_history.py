@@ -19,7 +19,7 @@ from web import app as web  # noqa: E402
 # Routes that are not a GET and change nothing worth finding later.
 NOT_RECORDED = {
     "setup_validate_token", "setup_validate_secret",  # only look
-    "check_backup", "discard_backup",                 # a backup nobody has confirmed yet
+    "check_backup", "check_nightly_backup", "discard_backup",                 # a backup nobody has confirmed yet
 }
 
 

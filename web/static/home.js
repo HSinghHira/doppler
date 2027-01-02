@@ -33,6 +33,18 @@ function detailLine(bot) {
     return `${bot.server} · ${plugins}`;
 }
 
+// What someone should look at, as links to those plugins.
+function attention(bot) {
+    const link = (names, show, label, colours) => !names.length ? '' : `
+        <a href="/bots/${bot.id}?show=${show}#plugins" title="${escapeHtml(names.join(', '))}"
+            class="btn inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${colours}">${names.length} ${label}</a>`;
+    const links = link(bot.failed, 'failed', bot.failed.length === 1 ? 'plugin failed' : 'plugins failed',
+            'border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20')
+        + link(bot.updates, 'updates', bot.updates.length === 1 ? 'update' : 'updates',
+            'border-indigo-500/30 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20');
+    return links && `<p class="flex flex-wrap gap-2">${links}</p>`;
+}
+
 function renderCard(bot) {
     const [dot, label] = STATUS[bot.status];
     const name = escapeHtml(bot.name);
@@ -68,6 +80,7 @@ function renderCard(bot) {
         </div>
         <div class="flex-1 space-y-2">
             <p class="text-xs text-gray-400 break-words">${escapeHtml(detailLine(bot))}</p>
+            ${attention(bot)}
             ${invite}
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#3f4147] pt-4">
@@ -123,6 +136,7 @@ $('botGrid').addEventListener('click', async event => {
         action: 'Remove bot',
         danger: true,
     })) return;
+    if (act === 'stop' && !await confirmStop(name)) return;
 
     DopplerUI.run(button, async () => {
         if (act === 'remove') {

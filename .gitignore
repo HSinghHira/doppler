@@ -17,3 +17,6 @@ config/installed.json
 config/packages.json
 secrets/*
 !secrets/README.md
+
+# The dashboard's own settings and the nightly backups.
+dashboard-data

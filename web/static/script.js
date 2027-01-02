@@ -79,8 +79,6 @@ async function refreshStats() {
             ramBar.style.width = `${Math.min(data.memory_percent, 100)}%`;
         }
 
-        const statusDot = document.getElementById('statStatusDot');
-        const statusText = document.getElementById('statStatus');
         const uptimeEl = document.getElementById('statUptime');
         const pluginsEl = document.getElementById('statPlugins');
         const latencyEl = document.getElementById('statLatency');
@@ -89,25 +87,30 @@ async function refreshStats() {
 
         if (data.bot) {
             const online = data.bot.connected;
-            if (statusDot) statusDot.className = `w-2.5 h-2.5 rounded-full ${online ? 'bg-green-500' : 'bg-red-500'}`;
-            if (statusText) statusText.textContent = online ? 'Online' : 'Offline';
+            showStatus(online ? 'bg-green-500' : 'bg-red-500', online ? 'Online' : 'Offline');
             if (uptimeEl) uptimeEl.textContent = formatUptime(data.bot.uptime_seconds);
             if (pluginsEl) pluginsEl.textContent = data.bot.plugins_running;
             if (latencyEl) latencyEl.textContent = data.bot.latency_ms !== null ? `${data.bot.latency_ms} ms` : '—';
         } else {
-            if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500';
-            if (statusText) statusText.textContent = data.stopped ? 'Stopped' : 'Unreachable';
+            showStatus(data.stopped ? 'bg-gray-500' : 'bg-red-500', data.stopped ? 'Stopped' : 'Unreachable');
             if (uptimeEl) uptimeEl.textContent = '—';
             if (pluginsEl) pluginsEl.textContent = '—';
             if (latencyEl) latencyEl.textContent = '—';
         }
         if (!data.stopped && isStarting(BOT_ID, Boolean(data.bot && data.bot.connected))) {
-            if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 dot-pulse';
-            if (statusText) statusText.textContent = 'Starting';
+            showStatus('bg-amber-400 dot-pulse', 'Starting');
         }
     } catch (err) {
         console.error('Error fetching stats:', err);
     }
+}
+
+// In the sidebar, in the bar on a phone, and on the Stats page.
+function showStatus(colour, text) {
+    document.querySelectorAll('[data-status-dot]').forEach(dot => {
+        dot.className = `shrink-0 w-2.5 h-2.5 rounded-full ${colour}`;
+    });
+    document.querySelectorAll('[data-status-text]').forEach(el => { el.textContent = text; });
 }
 
 // Start, or restart and stop: whichever the bot can do now.
@@ -123,8 +126,9 @@ const POWER = {
     stop: ['Stopping...', 'The bot is stopped.'],
 };
 
-function powerBot(button) {
+async function powerBot(button) {
     const act = button.dataset.act;
+    if (act === 'stop' && !await confirmStop(document.querySelector('[data-bot-name]').textContent)) return;
     DopplerUI.run(button, async () => {
         if (act === 'restart') await api('POST', `/api${BOT_BASE}/restart`);
         else await api('POST', `/api${BOT_BASE}/enabled`, { enabled: act === 'start' });
@@ -324,6 +328,8 @@ document.addEventListener('DOMContentLoaded', () => {
     openTabFromAddress();
     if (IS_OWNER) loadSystemSettings();
     if (IS_OWNER) loadPresence();
+    if (IS_OWNER) loadAlerts();
+    initSwitcher();
     initStats();
     initLogFilter();
     connectLogsWebSocket();
@@ -386,7 +392,10 @@ function switchSettingsCategory(catName) {
 
     if (catName === 'AI') loadProviders();
     if (catName === 'Profile') loadProfile();
-    if (catName === 'Backup') loadBackupStatus();
+    if (catName === 'Backup') {
+        loadBackupStatus();
+        loadNightly();
+    }
     if (catName === 'Servers') loadServers();
     if (catName === 'Main') loadPresence();
 }
@@ -433,25 +442,29 @@ function restoreBackup(event) {
 
     DopplerUI.run(form.querySelector('[type="submit"]'), async () => {
         const found = await api('POST', BOT_BASE + '/api/backup/check', new FormData(form));
-
-        const missing = found.missing_plugins.length
-            ? ` These plugins were on but are not installed here: ${found.missing_plugins.join(', ')}. Install them afterwards and they find their data again.`
-            : '';
-        if (!await DopplerUI.confirm({
-            title: `Restore the backup of ${found.bot_name}?`,
-            text: `Made on ${formatDate(found.created_at)}, with ${found.plugins.length} plugin(s) on.${missing} ` +
-                'It replaces all of this bot\'s settings and plugin data, and the bot restarts. You can undo it afterwards.',
-            action: 'Restore',
-            danger: true,
-        })) {
-            await api('POST', BOT_BASE + '/api/backup/discard');
-            return;
-        }
-
-        await api('POST', BOT_BASE + '/api/backup/restore');
-        form.reset();
-        await finishRestore('Backup restored. The bot is starting again.');
+        await confirmRestore(found, () => form.reset());
     }, { busy: 'Working...' });
+}
+
+// For an unpacked backup, wherever it came from.
+async function confirmRestore(found, confirmed = () => {}) {
+    const missing = found.missing_plugins.length
+        ? ` These plugins were on but are not installed here: ${found.missing_plugins.join(', ')}. Install them afterwards and they find their data again.`
+        : '';
+    if (!await DopplerUI.confirm({
+        title: `Restore the backup of ${found.bot_name}?`,
+        text: `Made on ${formatDate(found.created_at)}, with ${found.plugins.length} plugin(s) on.${missing} ` +
+            'It replaces all of this bot\'s settings and plugin data, and the bot restarts. You can undo it afterwards.',
+        action: 'Restore',
+        danger: true,
+    })) {
+        await api('POST', BOT_BASE + '/api/backup/discard');
+        return;
+    }
+
+    await api('POST', BOT_BASE + '/api/backup/restore');
+    confirmed();
+    await finishRestore('Backup restored. The bot is starting again.');
 }
 
 async function undoRestore(button) {
@@ -981,6 +994,10 @@ function filterCards(list) {
 function initFilters() {
     document.querySelectorAll('[data-filters]').forEach(bar => {
         const list = $(bar.dataset.filters);
+        // The home page links to what it says needs attention.
+        const show = new URLSearchParams(location.search).get('show');
+        const asked = [...bar.querySelectorAll('[data-filter]')].find(el => show && el.dataset.filter === show);
+        if (asked) bar.querySelectorAll('[data-filter]').forEach(el => el.setAttribute('aria-pressed', String(el === asked)));
         bar.querySelector('input').addEventListener('input', () => filterCards(list));
         bar.addEventListener('click', event => {
             const button = event.target.closest('[data-filter]');
@@ -1586,7 +1603,7 @@ async function loadCatalog() {
             key: `${entry.source}/${entry.id}`,
             html: renderCatalogEntry(entry),
             text: [entry.name, entry.id, entry.description, entry.author, entry.source_label],
-            tags: [entry.installed ? 'installed' : 'new'],
+            tags: [entry.installed ? 'installed' : 'new', entry.update && 'updates'],
         })), 'No plugins offered by the configured sources.');
         noteUpdates(data);
     } catch (e) {

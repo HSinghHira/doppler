@@ -83,6 +83,7 @@
         "open": "Open the menu",
         "close": "Close the menu",
         "server": "Server",
+        "other_bots": "Your bots",
         "waiting": "Waiting for the bot to list its plugin pages..."
     },
     "tabs": {
@@ -140,6 +141,21 @@
             "restore": "Check the file",
             "undo_title": "Undo the last restore",
             "undo": "↩ Undo restore"
+        },
+        "nightly": {
+            "title": "Nightly backups",
+            "description": "Makes a backup of every bot each night at 3 AM, and keeps the last 7 of each on this server.",
+            "password": "Password for the files",
+            "password_hint": "At least 8 characters. Write it down: you need it to restore one of these files on another install. Doppler remembers it to make the backups, where plugins cannot read it.",
+            "turn_on": "Turn on",
+            "turn_off": "Turn off",
+            "on": "For all bots, at 3 AM."
+        },
+        "alerts": {
+            "title": "Alerts on Discord",
+            "switch": "Message me when something needs attention",
+            "hint": "When a bot is offline for 3 minutes, a plugin does not work, a plugin can be updated, or a nightly backup fails. For all bots.",
+            "who": "The main bot sends you a direct message, also while it is offline. This is only about you: other owners can turn it on for themselves."
         },
         "presence": {
             "title": "Members' online status",
@@ -199,6 +215,7 @@
         "filter_failed": "Failed",
         "filter_new": "Not installed",
         "filter_installed": "Installed",
+        "filter_available": "Updates available",
         "update_all": "⬆ Update all",
         "title": "🧠 Plugins",
         "description": "Enable, configure and reload plugins. Reloading applies a plugin's new code without restarting the bot.",

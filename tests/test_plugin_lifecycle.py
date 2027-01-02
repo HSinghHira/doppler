@@ -195,6 +195,24 @@ class LifecycleTest(PluginTest):
             self.assertFalse(await self.registry.load("broken"))
         self.assertFalse(self.registry.loaded["crashy"].instance.task.done())
 
+    async def test_health_names_what_is_on_but_did_not_start(self):
+        for plugin_id in ("good", "broken", "off"):
+            self.install(plugin_id, "raise RuntimeError('no')" if plugin_id != "good" else """
+                from dopplerbot.plugins.api import Plugin
+
+                class Good(Plugin):
+                    async def setup(self):
+                        pass
+            """)
+        await self.registry.set_enabled("off", False)
+        self.assertEqual(self.registry.health()["plugins_failed"], [])  # not tried yet
+        with self.assertLogs("plugins", "ERROR"):
+            for plugin_id in ("good", "broken"):
+                await self.registry.set_enabled(plugin_id, True)
+        self.assertEqual(self.registry.health(), {
+            "plugins_on": ["broken", "good"],
+            "plugins_failed": [{"id": "broken", "name": "broken", "error": "RuntimeError: no"}]})
+
     async def test_a_plugin_that_cleans_up_itself_still_reports_its_own_error(self):
         self.install("careful", """
             from dopplerbot.plugins.api import Plugin

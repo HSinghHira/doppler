@@ -26,3 +26,6 @@ docs
 # Python cache
 __pycache__
 *.pyc
+
+# The dashboard's own settings and the nightly backups.
+dashboard-data

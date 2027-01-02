@@ -172,6 +172,7 @@ async def handle_stats(request):
         "guild_name": bot.guilds[0].name if bot.guilds else None,
         "plugins_running": len(bot.plugins.loaded),
         "plugins_total": len(bot.plugins.manifests),
+        **bot.plugins.health(),
         # discord.py has two sentinels here: nan while there is no websocket at
         # all, and inf once there is one but its heartbeat has not started --
         # which is every reconnect, not just startup. The old isnan() guard

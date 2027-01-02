@@ -569,6 +569,18 @@ class PluginRegistry:
             "path": public.address(plugin_id, guild_id),
         }
 
+    def health(self) -> dict:
+        """Which plugins are on, and which of those did not start and why."""
+        on = [p for p in self.manifests
+              if (self._states[p].strip().lower() == "true" if p in self._states else self._enabled_by_default(p))]
+        return {
+            "plugins_on": on,
+            "plugins_failed": [
+                {"id": p, "name": self.manifests[p].name, "error": self.errors[p]}
+                for p in on if p not in self.loaded and p in self.errors
+            ],
+        }
+
     async def describe(self, guild_id: int | None = None) -> list[dict]:
         """Everything the dashboard needs to render the plugins page.
 

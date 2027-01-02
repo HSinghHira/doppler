@@ -39,7 +39,10 @@
             class="w-11 h-11 shrink-0 rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">☰</button>
         <div class="min-w-0 leading-tight">
             <p id="topbarTitle" class="font-bold text-white truncate">{{ t.main.dashboard }}</p>
-            <p data-bot-name class="text-xs text-gray-400 truncate">{{ bot.global_name }}</p>
+            <p class="flex items-center gap-1.5 text-xs text-gray-400">
+                <span data-status-dot class="shrink-0 w-2.5 h-2.5 rounded-full bg-gray-500" aria-hidden="true"></span>
+                <span data-bot-name class="truncate">{{ bot.global_name }}</span>
+            </p>
         </div>
     </header>
 
@@ -53,9 +56,27 @@
                 <button type="button" id="navClose" aria-label="{{ t.nav.close }}"
                     class="nav-close w-11 h-11 shrink-0 items-center justify-center rounded text-xl text-gray-300 hover:bg-[#35373c] hover:text-white transition">×</button>
             </div>
-            <div class="flex items-center gap-2.5 px-3 pb-1">
+            <!-- Only opens a list when there are other bots; see switcher.js. -->
+            <button type="button" id="botSwitcher" disabled aria-expanded="false" aria-controls="botList" class="bot-switcher">
                 <span id="navBotAvatar" class="shrink-0">{{ avatar(bot.avatar_url, bot.global_name or bot.username, 'bg-indigo-600') }}</span>
-                <span data-bot-name class="font-bold text-white min-w-0 break-words">{{ bot.global_name }}</span>
+                <span data-bot-name class="flex-1 font-bold text-white min-w-0 break-words">{{ bot.global_name }}</span>
+                <span id="botSwitcherIcon" hidden class="nav-chevron text-gray-400" aria-hidden="true">▶</span>
+            </button>
+            <nav id="botList" hidden aria-label="{{ t.nav.other_bots }}" class="bot-list"></nav>
+            <div class="flex items-center justify-between gap-2 pl-3 min-h-[2.25rem]">
+                <span class="flex items-center gap-2 min-w-0 text-xs font-semibold text-gray-300">
+                    <span data-status-dot class="shrink-0 w-2.5 h-2.5 rounded-full bg-gray-500" aria-hidden="true"></span>
+                    <span data-status-text>—</span>
+                </span>
+                {% if is_owner %}
+                <span id="botPower" role="group" aria-label="{{ t.stats.power }}" class="flex">
+                    {% for act in ('start', 'restart', 'stop') %}
+                    <button type="button" hidden data-act="{{ act }}" data-run="power" onclick="powerBot(this)"
+                        title="{{ t.stats[act] }}" aria-label="{{ t.stats[act] }}"
+                        class="dui-icon text-gray-300 hover:text-white hover:bg-[#35373c] rounded transition"><span class="icon icon-{{ act }}" aria-hidden="true"></span></button>
+                    {% endfor %}
+                </span>
+                {% endif %}
             </div>
         </div>
 
@@ -98,23 +119,13 @@
         <!-- 0. TAB: STATS (default) -->
         <div id="tab-stats" class="tab-content space-y-6">
 
-            {% if is_owner %}
-            <div id="botPower" role="group" aria-label="{{ t.stats.power }}" class="flex flex-wrap gap-2">
-                {% for act in ('start', 'restart', 'stop') %}
-                <button type="button" hidden data-act="{{ act }}" data-run="power" onclick="powerBot(this)"
-                    title="{{ t.stats[act] }}" aria-label="{{ t.stats[act] }}"
-                    class="dui-icon bg-[#2b2d31] hover:bg-[#35373c] border border-[#3f4147] text-gray-200 rounded transition"><span class="icon icon-{{ act }}" aria-hidden="true"></span></button>
-                {% endfor %}
-            </div>
-            {% endif %}
-
             <!-- Quick stat cards -->
             <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg">
                     <span class="block text-[10px] font-bold text-gray-400 uppercase mb-1">{{ t.stats.status }}</span>
                     <div class="flex items-center gap-2">
-                        <span id="statStatusDot" class="w-2.5 h-2.5 rounded-full bg-gray-500"></span>
-                        <span id="statStatus" class="text-lg font-bold text-white">—</span>
+                        <span data-status-dot class="shrink-0 w-2.5 h-2.5 rounded-full bg-gray-500" aria-hidden="true"></span>
+                        <span id="statStatus" data-status-text class="text-lg font-bold text-white">—</span>
                     </div>
                 </div>
                 <div class="bg-[#2b2d31] p-4 rounded-lg border border-[#3f4147] shadow-lg">
@@ -229,8 +240,9 @@
                         class="bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-xs focus:outline-none focus:border-indigo-500 transition">
                     <div class="seg" role="group" aria-label="{{ t.plugins.filter }}">
                         <button type="button" data-filter="" class="seg-btn" aria-pressed="true">{{ t.plugins.filter_all }}</button>
-                        <button type="button" data-filter="new" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_new }}</button>
                         <button type="button" data-filter="installed" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_installed }}</button>
+                        <button type="button" data-filter="new" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_new }}</button>
+                        <button type="button" data-filter="updates" class="seg-btn" aria-pressed="false">{{ t.plugins.filter_available }}</button>
                     </div>
                     <button type="button" onclick="refreshCatalog(this)"
                         title="{{ t.plugins.refresh }}" aria-label="{{ t.plugins.refresh }}"
@@ -379,6 +391,21 @@
                     <p class="text-xs text-gray-400">{{ t.settings.presence.portal }}
                         <a id="presencePortal" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer"
                             class="text-indigo-400 hover:text-indigo-300 hover:underline font-semibold">{{ t.settings.presence.portal_link }} ↗</a></p>
+                </section>
+
+                <!-- The same for every bot; see watch.js. -->
+                <section aria-labelledby="alertsTitle"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <h3 id="alertsTitle" class="font-bold text-gray-200 border-b border-[#3f4147] pb-2 uppercase text-xs tracking-wider">
+                        {{ t.settings.alerts.title }}</h3>
+                    <label class="flex items-center justify-between gap-4 bg-[#1e1f22] p-3 rounded-lg border border-[#3f4147] cursor-pointer">
+                        <span class="min-w-0">
+                            <span class="block text-sm font-semibold text-white">{{ t.settings.alerts.switch }}</span>
+                            <span class="block text-xs text-gray-400 mt-1">{{ t.settings.alerts.hint }}</span>
+                        </span>
+                        <input type="checkbox" id="alertsSwitch" class="switch" data-run="alerts" disabled onchange="toggleAlerts(this)">
+                    </label>
+                    <p class="text-xs text-gray-400">{{ t.settings.alerts.who }}</p>
                 </section>
             </div>
 
@@ -533,6 +560,35 @@
                     <p class="text-[11px] text-gray-400">{{ t.settings.backup.not_included }}</p>
                 </form>
 
+                <section aria-labelledby="nightlyTitle"
+                    class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
+                    <div class="border-b border-[#3f4147] pb-3">
+                        <h3 id="nightlyTitle" class="font-bold text-gray-200 uppercase text-xs tracking-wider">{{ t.settings.nightly.title }}</h3>
+                        <p class="text-xs text-gray-400 mt-1">{{ t.settings.nightly.description }}</p>
+                    </div>
+                    <form id="nightlyForm" hidden onsubmit="turnOnNightly(event)" class="space-y-4">
+                        <div>
+                            <label for="nightlyPassword" class="block text-xs font-bold text-gray-400 uppercase mb-1">{{ t.settings.nightly.password }}</label>
+                            <div class="flex gap-2">
+                                <input type="password" id="nightlyPassword" required minlength="8" autocomplete="new-password"
+                                    class="flex-1 min-w-0 bg-[#1e1f22] border border-[#3f4147] rounded p-2 text-white text-sm focus:outline-none focus:border-indigo-500 transition">
+                                <button type="button" data-reveal="nightlyPassword" aria-label="Show or hide the password"
+                                    title="Show" class="dui-icon shrink-0 w-11 rounded border border-[#3f4147] bg-[#1e1f22] hover:bg-[#35373c] text-gray-300 transition"><span class="icon icon-show" aria-hidden="true"></span></button>
+                            </div>
+                            <p class="text-[11px] text-gray-400 mt-1">{{ t.settings.nightly.password_hint }}</p>
+                        </div>
+                        <button type="submit"
+                            class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6 py-2 rounded transition shadow-md text-sm">{{ t.settings.nightly.turn_on }}</button>
+                    </form>
+                    <div id="nightlyOn" hidden class="flex flex-wrap items-center justify-between gap-3">
+                        <p class="text-sm text-gray-200"><span class="text-green-400 font-semibold">● On.</span> {{ t.settings.nightly.on }}</p>
+                        <button type="button" onclick="turnOffNightly(this)"
+                            class="shrink-0 bg-[#1e1f22] hover:bg-[#35373c] border border-[#3f4147] text-gray-300 font-semibold px-4 py-2 rounded transition text-xs">{{ t.settings.nightly.turn_off }}</button>
+                    </div>
+                    <p id="nightlyError" role="status" class="field-error"></p>
+                    <ul id="nightlyList" class="space-y-2 empty:hidden"></ul>
+                </section>
+
                 <form onsubmit="restoreBackup(event)"
                     class="bg-[#2b2d31] p-4 sm:p-6 rounded-lg border border-[#3f4147] shadow-lg space-y-4">
                     <div class="border-b border-[#3f4147] pb-3">
@@ -644,6 +700,8 @@
     <script src="{{ static_url('presence.js') }}"></script>{% endif %}
     <script src="{{ static_url('script.js') }}"></script>
     <script src="{{ static_url('servers.js') }}"></script>
+    <script src="{{ static_url('switcher.js') }}"></script>
+    <script src="{{ static_url('watch.js') }}"></script>
 </body>
 
 </html>

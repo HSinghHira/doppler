@@ -70,6 +70,15 @@ function isStarting(botId, online) {
     return false;
 }
 
+function confirmStop(name) {
+    return DopplerUI.confirm({
+        title: `Stop ${name}?`,
+        text: 'It goes offline, and stays off until someone starts it again.',
+        action: 'Stop bot',
+        danger: true,
+    });
+}
+
 // Secrets are shown by a button rather than by hovering, which a phone cannot do.
 document.addEventListener('click', event => {
     const button = event.target.closest('button[data-reveal]');
