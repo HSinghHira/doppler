@@ -442,11 +442,38 @@ Each bot has a **Backup** section under Settings.
   `dashboard-data/`, which the bot container is not given, so plugins cannot read them.
   They are on the same disk as the bot, though: download one now and then.
 
+## Updating Doppler
+
+When there is a newer version of Doppler, owners see it at the top of the home page,
+with what is new. Nothing is ever installed without a click.
+
+**Installed from an app store, such as on ZimaOS** (one container from a published
+image): the notice has an **Update** button.
+
+- The new version downloads while your bots keep running. Then Doppler restarts, and
+  the bots are offline for a minute or two. The page comes back by itself.
+- Before the new version starts, everything in the data folder is copied to
+  `update/before.tar` in it, except for logs and nightly backups. The copy is kept until
+  the next update. It has your tokens and keys in it, so only root can read it.
+- If the dashboard, the broker or the main bot does not work in the new version, Doppler
+  goes back to the old one, with the data as it was. That can take a few minutes. The
+  notice then says what was wrong, and `update/failed.log` has the log.
+- The version in the compose file that Doppler was started from is changed as well, so
+  that ZimaOS and the like do not bring the old one back. Where that file cannot be
+  reached, as with Portainer, the home page asks you to change it yourself.
+- Only the broker can do this, for it alone has access to Docker, and only when the
+  dashboard asks. Plugins cannot.
+
+**Built from this repository**: the notice lists the new commits, and you run
+`make update`.
+
+To look for a new version, Doppler asks GitHub once an hour.
+
 ## Alerts
 
 **Alerts on Discord**, under Settings → Main Settings, has the main bot send you a
 direct message when a bot is offline for three minutes (and when it is back), a plugin
-does not work, a plugin can be updated, or a nightly backup failed.
+does not work, a plugin or Doppler itself can be updated, or a nightly backup failed.
 
 - It is about all bots, and off until you turn it on. Each owner does so for
   themselves, and stops getting them when they are no longer an administrator.

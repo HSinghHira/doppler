@@ -1,6 +1,8 @@
 aiohttp==3.13.2
 docker==7.1.0
 packaging>=24.0
+# Reads the published compose file, which says what the newest version is.
+pyyaml>=6.0
 
 # Provider SDKs. They live here rather than in the bot so that the API keys
 # they need never enter the process that runs plugin code.

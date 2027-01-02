@@ -106,7 +106,8 @@ async function refresh() {
         showWaiting(answer.waiting);
         showError('');
     } catch (e) {
-        showError(e.message);
+        // While an update restarts everything, its own notice says so.
+        showError(window.dopplerUpdating ? '' : e.message);
         return;
     }
 

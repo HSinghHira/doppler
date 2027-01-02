@@ -2123,6 +2123,13 @@ async def _look_at_bots() -> tuple[dict[str, str], set[str], dict[str, str]]:
         for plugin in stats.get("plugins_failed", []):
             problems[f"failed:{bot.id}:{plugin['id']}"] = (
                 f"⚠️ The plugin {alerts.plain(plugin['name'], 60)} does not work on {name}. The dashboard says why.")
+    try:
+        new = (await _call_broker("GET", "/update")).get("available")
+        if new:
+            problems[f"doppler:{new['version']}"] = (
+                f"⬆️ Doppler {alerts.plain(new['version'], 30)} is available. The dashboard's home page says what is new.")
+    except HTTPException:
+        unknown.add("doppler:")
     for plugin_id, update in plugin_updates.items():
         problems[f"update:{plugin_id}:{update['version']}"] = (
             f"⬆️ {alerts.plain(update['name'], 60)} can be updated to version {alerts.plain(update['version'], 30)}.")
@@ -2181,6 +2188,27 @@ async def set_alerts(request: Request, payload: AlertsPayload, record: Record):
 async def schedule_restart():
     await asyncio.sleep(1)
     os._exit(0)
+
+# ---------------------------------------------------------------------
+
+# UPDATING DOPPLER ITSELF
+# The broker looks for a new version and installs it; see broker/updates.py. The
+# dashboard goes away while that happens, so the page asks again until it is back.
+
+class UpdatePayload(BaseModel):
+    version: str
+
+
+@app.get("/api/update")
+async def get_update():
+    return JSONResponse(await _call_broker("GET", "/update"))
+
+
+@app.post("/api/update")
+async def install_update(payload: UpdatePayload, record: Record):
+    await _call_broker("POST", "/update", {"version": payload.version})
+    record(f"Started the update of Doppler to version {payload.version}")
+    return JSONResponse({"status": "ok"})
 
 # ---------------------------------------------------------------------
 
