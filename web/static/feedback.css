@@ -9,6 +9,8 @@
     border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
     animation: dui-spin .7s linear infinite;
 }
+.dui-icon.dui-busy::before { margin: 0; }
+.dui-icon.dui-busy > .icon { display: none; }
 input.dui-busy::before { display: none; }
 input[type="checkbox"].dui-busy { animation: dui-pulse 1s ease-in-out infinite; }
 [data-dui-locked] { opacity: .6; pointer-events: none; }

@@ -46,5 +46,6 @@ document.addEventListener('click', event => {
     const input = $(button.dataset.reveal);
     const show = input.type === 'password';
     input.type = show ? 'text' : 'password';
-    button.textContent = show ? 'Hide' : 'Show';
+    button.title = show ? 'Hide' : 'Show';
+    button.firstElementChild.className = `icon icon-${show ? 'hide' : 'show'}`;
 });

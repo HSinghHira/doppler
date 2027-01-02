@@ -21,7 +21,8 @@
             {% endif %}
             <span class="text-sm font-semibold text-gray-200 truncate">{{ logged_in_username }}</span>
             <a href="/auth/logout"
-                class="shrink-0 py-3 text-xs font-semibold text-gray-400 hover:text-red-400 transition">{{ t.main.logout }}</a>
+                title="{{ t.main.logout }}" aria-label="{{ t.main.logout }}"
+                class="dui-icon shrink-0 rounded text-gray-400 hover:bg-[#35373c] hover:text-red-400 transition"><span class="icon icon-logout" aria-hidden="true"></span></a>
         </div>
         {% endif %}
     </nav>

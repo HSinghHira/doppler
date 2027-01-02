@@ -28,10 +28,12 @@ function whatTheyMay(member) {
     return parts.join(' · ');
 }
 
-function memberButton(member, act, label, style) {
+// With an icon, the label is only its tooltip.
+function memberButton(member, act, label, style, icon) {
     return `<button type="button" data-act="${act}" data-id="${member.id}" data-run="staff:${member.id}"
         aria-label="${label} ${escapeHtml(member.name)}"
-        class="${style} px-3 py-1.5 rounded transition text-xs font-semibold">${label}</button>`;
+        ${icon ? `title="${label}"` : ''}
+        class="${style} ${icon ? 'dui-icon' : 'px-3 py-1.5 text-xs font-semibold'} rounded transition">${icon ? `<span class="icon icon-${icon}" aria-hidden="true"></span>` : label}</button>`;
 }
 
 const PRIMARY = 'bg-indigo-600 hover:bg-indigo-500 text-white';
@@ -43,7 +45,7 @@ function renderMember(member) {
         : `<div aria-hidden="true" class="w-10 h-10 rounded-full bg-[#4e5058] shrink-0 flex items-center justify-center font-bold text-white">${escapeHtml(([...member.name][0] || '?').toUpperCase())}</div>`;
     const buttons = {
         pending: [['edit', 'Approve', PRIMARY], ['decline', 'Decline', PLAIN]],
-        active: [['edit', 'Change', PLAIN], ['remove', 'Remove', PLAIN]],
+        active: [['edit', 'Change', PLAIN, 'edit'], ['remove', 'Remove', PLAIN, 'remove']],
         declined: [['remove', 'Let them ask again', PLAIN]],
     }[member.status].map(button => memberButton(member, ...button)).join('');
 

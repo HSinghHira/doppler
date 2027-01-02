@@ -21,7 +21,8 @@ const DopplerUI = (() => {
         if (!origin) return;
         control.classList.add('dui-busy');
         control.setAttribute('aria-busy', 'true');
-        if (entry.busy && control.tagName === 'BUTTON') {
+        // A button that is only an icon shows the spinner in its place.
+        if (entry.busy && control.tagName === 'BUTTON' && !control.classList.contains('dui-icon')) {
             control.duiLabel = control.innerHTML;
             control.textContent = entry.busy;
         }

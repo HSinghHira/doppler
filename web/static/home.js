@@ -16,7 +16,7 @@ const STATUS = {
     stopped: ['bg-gray-500', 'Stopped'],
 };
 
-const SMALL_BUTTON = 'text-xs font-semibold text-gray-400 hover:text-white hover:bg-[#35373c] rounded px-2 py-1.5 transition';
+const SMALL_BUTTON = 'dui-icon text-gray-400 hover:text-white hover:bg-[#35373c] rounded transition';
 
 const IS_OWNER = document.body.dataset.role === 'owner';
 
@@ -41,10 +41,10 @@ function renderCard(bot) {
     // Who may log in depends on the main bot's server, so it cannot be removed.
     const controls = !IS_OWNER ? '<span></span>' : `<div class="flex gap-1">
                ${bot.status === 'stopped'
-                   ? `<button type="button" data-act="start" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Start ${name}" class="${SMALL_BUTTON}">Start</button>`
-                   : `<button type="button" data-act="restart" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Restart ${name}" class="${SMALL_BUTTON}">Restart</button>
-                      <button type="button" data-act="stop" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Stop ${name}" class="${SMALL_BUTTON}">Stop</button>`}
-               ${bot.is_main ? '' : `<button type="button" data-act="remove" data-id="${bot.id}" data-run="bot:${bot.id}" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400">Remove</button>`}
+                   ? `<button type="button" data-act="start" data-id="${bot.id}" data-run="bot:${bot.id}" title="Start" aria-label="Start ${name}" class="${SMALL_BUTTON}"><span class="icon icon-start" aria-hidden="true"></span></button>`
+                   : `<button type="button" data-act="restart" data-id="${bot.id}" data-run="bot:${bot.id}" title="Restart" aria-label="Restart ${name}" class="${SMALL_BUTTON}"><span class="icon icon-restart" aria-hidden="true"></span></button>
+                      <button type="button" data-act="stop" data-id="${bot.id}" data-run="bot:${bot.id}" title="Stop" aria-label="Stop ${name}" class="${SMALL_BUTTON}"><span class="icon icon-stop" aria-hidden="true"></span></button>`}
+               ${bot.is_main ? '' : `<button type="button" data-act="remove" data-id="${bot.id}" data-run="bot:${bot.id}" title="Remove" aria-label="Remove ${name}" class="${SMALL_BUTTON} hover:!text-red-400"><span class="icon icon-remove" aria-hidden="true"></span></button>`}
            </div>`;
 
     const invite = bot.invite_url
